@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build outputs and installers
+.artifacts/
+dist/
+home/
+src/windows/bin/
+src/windows/obj/
+test/windows-contract/bin/
+test/windows-contract/obj/
+scripts/.layout-state.json
+
+# Local runtime data
+.workbuddy/
+
+# Test scratch
+demo/sandbox/
+# Hardcodes a local desktop path; regenerate with test/type-coverage.mjs
+docs/type-coverage.json
+
+# Logs
+*.log

@@ -1,0 +1,53 @@
+{
+  "name": "semantipath",
+  "version": "0.7.2",
+  "description": "Non-destructive virtual signatures (aliases) for your files — addressable by humans and AI. Real names never change.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "bin": {
+    "sp": "./src/cli/index.js",
+    "sp-mcp": "./src/mcp/server.js"
+  },
+  "scripts": {
+    "sp": "node ./src/cli/index.js",
+    "sp-mcp": "node ./src/mcp/server.js",
+    "demo:setup": "node ./demo/setup.mjs",
+    "test": "node ./test/core-contract.mjs && node ./test/adapters-smoke.mjs && node ./test/host-manager.mjs && node ./test/probe-contract.mjs && node ./test/route-contract.mjs && node ./test/candidates-contract.mjs && node ./test/mcp-smoke.mjs && node ./test/identity-sync.mjs && node ./test/watch-smoke.mjs && node ./test/pack-contract.mjs",
+    "test:hosts": "node ./test/host-manager.mjs",
+    "test:smoke": "node ./test/mcp-smoke.mjs",
+    "test:sync": "node ./test/identity-sync.mjs",
+    "test:desktop": "node ./test/desktop-acceptance.mjs",
+    "test:watch": "node ./test/watch-smoke.mjs",
+    "test:tray": "node ./test/windows-smoke.mjs"
+  },
+  "keywords": [
+    "ai",
+    "mcp",
+    "alias",
+    "filesystem",
+    "i18n",
+    "windows",
+    "developer-tools",
+    "semantic"
+  ],
+  "files": [
+    "src/cli",
+    "src/core",
+    "src/mcp",
+    "src/adapters",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "zod": "^4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LVCXG/SemantiPath.git"
+  }
+}

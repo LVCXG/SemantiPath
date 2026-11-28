@@ -1,0 +1,11 @@
+[
+  { "id": "claude-code", "name": "Claude Code", "executables": ["claude"], "paths": [".claude/settings.json", ".claude/settings.local.json"] },
+  { "id": "cursor", "name": "Cursor", "executables": ["cursor"], "paths": [".cursor/rules", ".cursorrules"] },
+  { "id": "copilot", "name": "GitHub Copilot", "executables": ["copilot"], "paths": [".github/copilot-instructions.md"] },
+  { "id": "windsurf", "name": "Windsurf", "executables": ["windsurf"], "paths": [".windsurf/rules"] },
+  { "id": "aider", "name": "Aider", "executables": ["aider"], "paths": [".aider.conf.yml", ".aider.conf.yaml"] },
+  { "id": "gemini-cli", "name": "Gemini CLI", "executables": ["gemini"], "paths": [".gemini/settings.json"] },
+  { "id": "cline", "name": "Cline", "executables": [], "paths": [".cline", ".clinerules"] },
+  { "id": "roo-code", "name": "Roo Code", "executables": [], "paths": [".roo", ".roorules"] },
+  { "id": "continue", "name": "Continue", "executables": [], "paths": [".continue/config.yaml", ".continue/config.json", ".continue/config.yml"] }
+]

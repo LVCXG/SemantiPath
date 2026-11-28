@@ -1,0 +1,274 @@
+﻿$ErrorActionPreference = 'Stop'
+$taskRoot = Split-Path -Parent $PSScriptRoot
+$taskQa = Join-Path $taskRoot ('.artifacts\ui-qa-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+$env:SEMANTIPATH_HOME = Join-Path $taskQa 'home'
+$env:SEMANTIPATH_INSTANCE = 'ui-' + [guid]::NewGuid().ToString('N')
+if (-not $env:SEMANTIPATH_APP) { $env:SEMANTIPATH_APP = Join-Path $taskRoot '.artifacts\app\SemantiPath.exe' }
+try {
+& node (Join-Path $PSScriptRoot 'ui-seed.mjs') (Join-Path $taskQa 'library')
+if ($LASTEXITCODE -ne 0) { throw 'UI seeding failed.' }
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SpUiCapture {
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window,out Rect rect);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
+  [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+
+}
+'@
+[void][SpUiCapture]::SetThreadDpiAwarenessContext([IntPtr](-4))
+Start-Sleep -Milliseconds 1000
+$taskEndpoint = Get-Content -LiteralPath (Join-Path $env:SEMANTIPATH_HOME 'endpoint.json') -Raw | ConvertFrom-Json
+$taskProcess = Get-Process -Id $taskEndpoint.pid
+$taskWindow = $taskProcess.MainWindowHandle
+if ($taskWindow -eq 0) { throw 'Main window is not visible.' }
+$taskElement = [System.Windows.Automation.AutomationElement]::FromHandle($taskWindow)
+$taskScope = [System.Windows.Automation.TreeScope]::Descendants
+$taskNameProperty = [System.Windows.Automation.AutomationElement]::NameProperty
+function Find-Control([string]$Name) {
+  $limit = [DateTime]::UtcNow.AddSeconds(7)
+  do {
+    $item = $taskElement.FindFirst($taskScope,[System.Windows.Automation.PropertyCondition]::new($taskNameProperty,$Name))
+    if ($item -and -not $item.Current.IsOffscreen -and $item.Current.BoundingRectangle.Width -gt 0) { return $item }
+    Start-Sleep -Milliseconds 80
+  } while ([DateTime]::UtcNow -lt $limit)
+  $taskElement.FindAll($taskScope,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+    if ($_.Current.Name) { Write-Host ($_.Current.Name + ': ' + $_.Current.BoundingRectangle) }
+  }
+  throw "Missing or clipped control: $Name"
+}
+function Invoke-Control([string]$Name) {
+  (Find-Control $Name).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Open-Menu([string]$Name) {
+  # Click only the fixture window's button; UIA Invoke can drop menus without a foreground window.
+  $handle = [IntPtr](Find-Control $Name).Current.NativeWindowHandle
+  [void][SpUiCapture]::SetForegroundWindow($taskWindow)
+  [void][SpUiCapture]::SendMessage($handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 200
+}
+function Set-Field([string]$Name, [string]$Text) {
+  (Find-Control $Name).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+}
+function Find-Popup([string]$Name, [string]$WindowTitle) {
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $pidProperty = [System.Windows.Automation.AutomationElement]::ProcessIdProperty
+  $owner = [System.Windows.Automation.PropertyCondition]::new($pidProperty,$taskProcess.Id)
+  $selector = [System.Windows.Automation.PropertyCondition]::new($taskNameProperty,$Name)
+  $titleSelector = if ($WindowTitle) { [System.Windows.Automation.PropertyCondition]::new($taskNameProperty,$WindowTitle) }
+  $limit = [DateTime]::UtcNow.AddSeconds(7)
+  do {
+    foreach ($window in $root.FindAll([System.Windows.Automation.TreeScope]::Children,$owner)) {
+      if ($WindowTitle -and $window.Current.Name -ne $WindowTitle) {
+        $window = $window.FindFirst($taskScope,$titleSelector)
+        if (-not $window) { continue }
+      }
+      $item = $window.FindFirst($taskScope,$selector)
+      if ($item -and -not $item.Current.IsOffscreen -and $item.Current.IsEnabled) {
+        if ($WindowTitle) { return [IntPtr]$window.Current.NativeWindowHandle }
+        return $item
+      }
+    }
+    Start-Sleep -Milliseconds 80
+  } while ([DateTime]::UtcNow -lt $limit)
+  foreach ($window in $root.FindAll([System.Windows.Automation.TreeScope]::Children,$owner)) {
+    Write-Host ('Window: ' + $window.Current.Name)
+    $window.FindAll($taskScope,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+      if ($_.Current.Name) { Write-Host ($_.Current.Name + ': ' + $_.Current.BoundingRectangle + ' / offscreen ' + $_.Current.IsOffscreen) }
+    }
+  }
+  throw "Missing popup control: $Name"
+}
+function Invoke-Popup([string]$Name) {
+  Write-Host "Popup action $Name"
+  (Find-Popup $Name).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 100
+}
+function Select-Preview([string]$Language) {
+  Open-Menu 'Signature preview'
+  Invoke-Popup ('Preview ' + $Language)
+}
+function Get-State {
+  $json = & node (Join-Path $PSScriptRoot 'rpc.mjs') status
+  if ($LASTEXITCODE -ne 0) { throw 'Status query failed' }
+  $json | ConvertFrom-Json
+}
+function Wait-State([scriptblock]$Check) {
+  $limit = [DateTime]::UtcNow.AddSeconds(10)
+  do {
+    $state = Get-State
+    if (& $Check $state) { return }
+    Start-Sleep -Milliseconds 100
+  } while ([DateTime]::UtcNow -lt $limit)
+  throw ('Expected display state not reached: ' + ($state | ConvertTo-Json -Depth 4 -Compress))
+}
+function Capture-Window([IntPtr]$Handle = $taskWindow) {
+  $rect = [SpUiCapture+Rect]::new()
+  [void][SpUiCapture]::GetWindowRect($Handle,[ref]$rect)
+  $bitmap = [Drawing.Bitmap]::new($rect.Right-$rect.Left,$rect.Bottom-$rect.Top)
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  $dc = $graphics.GetHdc()
+  try { $captured = [SpUiCapture]::PrintWindow($Handle,$dc,2) }
+  finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+  if (-not $captured) { $bitmap.Dispose(); throw 'Window capture failed.' }
+  return ,$bitmap
+}
+function Save-Window([string]$Path, [IntPtr]$Handle = $taskWindow) {
+  $bitmap = Capture-Window $Handle
+  try { $bitmap.Save($Path,[Drawing.Imaging.ImageFormat]::Png) } finally { $bitmap.Dispose() }
+}
+function Assert-FrontCard([string]$Title, [bool]$English) {
+  $inputControl = Find-Control 'Virtual name'
+  $actual = $inputControl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+  if ($actual -ne $Title) { throw "Language switch selected '$actual' instead of '$Title'." }
+  Start-Sleep -Milliseconds 200
+  $bitmap = Capture-Window
+  try {
+    $front = if ($English) { [Drawing.Color]::FromArgb(171,222,211).ToArgb() } else { [Drawing.Color]::FromArgb(247,159,149).ToArgb() }
+    $rear = if ($English) { [Drawing.Color]::FromArgb(247,159,149).ToArgb() } else { [Drawing.Color]::FromArgb(171,222,211).ToArgb() }
+    $counts = @(0, 0)
+    for ($y = [int]($bitmap.Height / 5); $y -lt $bitmap.Height * .82; $y += 8) {
+      for ($x = 0; $x -lt $bitmap.Width / 2; $x += 8) {
+        $value = $bitmap.GetPixel($x,$y).ToArgb()
+        if ($value -eq $front) { $counts[0]++ } elseif ($value -eq $rear) { $counts[1]++ }
+      }
+    }
+    if ($counts[1] -lt 5 -or $counts[0] -lt 1.2 * $counts[1]) { throw "Card stack did not exchange colors: $counts" }
+  } finally { $bitmap.Dispose() }
+  Find-Control 'annual-report.txt' | Out-Null
+}
+$taskTarget = Join-Path $taskQa 'library\annual-report.txt'
+$taskHash = (Get-FileHash -LiteralPath $taskTarget).Hash
+Find-Control 'AI pairing' | Out-Null
+Find-Control 'Virtual name' | Out-Null
+Find-Control '复制路径' | Out-Null
+if ($env:SEMANTIPATH_QA_TRANSIENT_SCREENSHOT -ne '1') {
+  Save-Window (Join-Path $taskRoot 'docs\app-editor-preview.png')
+}
+Open-Menu 'Signature actions'
+Invoke-Popup '准备 AI 签名素材…'
+Invoke-Popup 'Close material preview'
+Open-Menu 'Signature actions'
+Invoke-Popup '审核候选签名…'
+Find-Popup '校验并预览' | Out-Null
+Invoke-Popup 'Close candidate review'
+Assert-FrontCard '年度总结' $false
+Invoke-Control 'Edit en'
+Assert-FrontCard 'Annual Report' $true
+if ((Get-State).enabled) { throw 'Preview switched on Shell display' }
+Find-Control '真实文件名' | Out-Null
+Invoke-Control 'Custom signature variants'
+$taskVariant = (Find-Popup 'Signature variant label').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+$taskVariant.SetValue('团队用名')
+Invoke-Popup '添加'
+Set-Field 'Virtual name' '报告归档'
+Invoke-Control 'Edit zh'
+$taskTitle = '保存后立即可查'
+Set-Field 'Virtual name' $taskTitle
+Invoke-Control 'Back to workbench'
+Invoke-Popup '继续编辑'
+Assert-FrontCard $taskTitle $false
+Invoke-Control '保存签名'
+Find-Control '✓  签名已保存。可应用此项目到 Windows。' | Out-Null
+Invoke-Control 'Back to workbench'
+Select-Preview '团队用名'
+Find-Control '报告归档' | Out-Null
+if ((Get-State).enabled) { throw 'Custom preview switched on Shell display' }
+Select-Preview zh
+if ((Get-State).enabled) { throw 'Saving switched on Shell display' }
+$taskResolvedSignature = & node (Join-Path $taskRoot 'src\cli\index.js') resolve '报告归档' --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $taskResolvedSignature.status -ne 'resolved' -or
+    $taskResolvedSignature.matches[0].path -ne (Join-Path $taskQa 'library\annual-report.txt')) {
+  throw 'The saved signature did not resolve to the original fixture.'
+}
+if ($env:SEMANTIPATH_QA_TRANSIENT_SCREENSHOT -ne '1') {
+  $taskImage = Join-Path $taskRoot 'docs\app-preview.png'
+  (Find-Control '更换位置 ▾').SetFocus()
+  Save-Window $taskImage
+}
+Select-Preview en
+Find-Control 'Annual Report' | Out-Null
+Select-Preview '团队用名'
+Find-Control '报告归档' | Out-Null
+Invoke-Control '应用到 Windows'
+Wait-State { param($state) $state.enabled -and @($state.display.items | Where-Object {
+  $_.path -eq $taskTarget -and $_.status -eq 'applied' -and $_.displayName -like '*报告归档*'
+}).Count -eq 1 }
+Find-Control '✓  Windows 显示同步完成。' | Out-Null
+Select-Preview zh
+Find-Control $taskTitle | Out-Null
+Wait-State { param($state) @($state.display.items | Where-Object {
+  $_.path -eq $taskTarget -and $_.displayName -like '*报告归档*'
+}).Count -eq 1 }
+if ((Get-FileHash -LiteralPath $taskTarget).Hash -ne $taskHash) { throw 'The original fixture was modified' }
+Set-Field 'Search signatures' '总结'
+Find-Control $taskTitle | Out-Null
+Set-Field 'Search signatures' ''
+Invoke-Control 'reference'
+Find-Control 'nested.txt' | Out-Null
+Invoke-Control '签名此文件夹'
+Set-Field 'Virtual name' '参考资料'
+Invoke-Control '保存签名'
+Find-Control '✓  签名已保存。可应用此项目到 Windows。' | Out-Null
+if ((Get-State).count -ne 1) { throw 'Saving a folder applied its Windows display name' }
+Invoke-Control '应用此项目到 Windows'
+Wait-State { param($state) $state.count -eq 2 -and @($state.display.items | Where-Object {
+  $_.path -eq (Join-Path $taskQa 'library\reference') -and $_.status -eq 'applied' -and $_.displayName -eq '参考资料'
+}).Count -eq 1 }
+Find-Control 'Windows 已采用此项目的签名。' | Out-Null
+Invoke-Control 'Back to workbench'
+Invoke-Control '上一级'
+Find-Control '参考资料' | Out-Null
+$taskStop = & node (Join-Path $PSScriptRoot 'rpc.mjs') shutdown | ConvertFrom-Json
+if (-not $taskStop.success -or -not $taskProcess.WaitForExit(5000)) { throw 'Could not exit before reopening.' }
+if ((Get-State).enabled) { throw 'Display was still enabled after exit.' }
+Start-Process -FilePath $env:SEMANTIPATH_APP | Out-Null
+Wait-State { param($state) $state.count -eq 2 -and @($state.display.items | Where-Object {
+  $_.status -eq 'applied' -and ($_.displayName -eq '参考资料' -or $_.displayName -like '*报告归档*')
+}).Count -eq 2 }
+$taskEndpoint = Get-Content -LiteralPath (Join-Path $env:SEMANTIPATH_HOME 'endpoint.json') -Raw | ConvertFrom-Json
+$taskProcess = Get-Process -Id $taskEndpoint.pid
+$taskWindow = $taskProcess.MainWindowHandle
+$taskElement = [System.Windows.Automation.AutomationElement]::FromHandle($taskWindow)
+Invoke-Control '恢复当前文件夹'
+Wait-State { param($state) -not $state.enabled -and @($state.recovery).Count -eq 0 }
+Open-Menu '更换位置 ▾'
+Invoke-Popup '输入路径…'
+Find-Popup 'Folder path' | Out-Null
+Invoke-Popup '取消'
+Invoke-Control '设置'
+Find-Popup '恢复全部显示名' | Out-Null
+Invoke-Popup '完成'
+Invoke-Control 'AI pairing'
+Find-Popup '刷新配对状态' | Out-Null
+if ($env:SEMANTIPATH_QA_TRANSIENT_SCREENSHOT -ne '1') {
+  Save-Window (Join-Path $taskRoot 'docs\app-pairing-preview.png') (Find-Popup 'Close AI pairing' -WindowTitle 'AI 配对 · SemantiPath')
+}
+Invoke-Popup 'Close AI pairing'
+Write-Output ('Workbench and Shell verified at ' + [SpUiCapture]::GetDpiForWindow($taskWindow) + ' DPI')
+} finally {
+  $taskShutdown = & node (Join-Path $PSScriptRoot 'rpc.mjs') shutdown
+  if ($LASTEXITCODE -ne 0 -or -not ($taskShutdown | ConvertFrom-Json).success) {
+    throw 'UI test shutdown failed; preserve the test recovery directory.'
+  }
+  if ($taskProcess -and -not $taskProcess.WaitForExit(5000)) { throw 'Test process did not exit.' }
+  if (Test-Path -LiteralPath $taskQa) {
+    $taskJournalPath = Join-Path $env:SEMANTIPATH_HOME 'display-recovery.json'
+    if (Test-Path -LiteralPath $taskJournalPath) {
+      $taskJournal = Get-Content -LiteralPath $taskJournalPath -Raw | ConvertFrom-Json
+      if (@($taskJournal.entries).Count -ne 0) { throw 'Refusing to clean UI test files while recovery records remain.' }
+    }
+    $taskArtifactRoot = (Resolve-Path -LiteralPath (Join-Path $taskRoot '.artifacts')).Path.TrimEnd('\') + '\'
+    $taskResolved = (Resolve-Path -LiteralPath $taskQa).Path
+    if (-not $taskResolved.StartsWith($taskArtifactRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing to clean outside this project .artifacts directory.' }
+    Remove-Item -LiteralPath $taskResolved -Recurse -Force
+  }
+}

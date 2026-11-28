@@ -1,0 +1,9 @@
+﻿{
+    "testedAt":  "2026-11-27T09:43:31.3787832+00:00",
+    "passed":  true,
+    "bundledRuntime":  true,
+    "upgradePreservedId":  true,
+    "uninstallRestored":  true,
+    "productionRegistryPreserved":  true,
+    "cleanVmTested":  false
+}
