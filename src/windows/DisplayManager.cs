@@ -91,6 +91,7 @@ internal sealed class DisplayManager
     }
 
     internal IReadOnlyList<DisplayBackup> Active => journal.Entries;
+    internal IReadOnlyList<string> LegacyErrors { get; private set; } = [];
 
     private sealed class ApplyJob
     {
@@ -215,6 +216,12 @@ internal sealed class DisplayManager
     internal object Restore(string? directory = null)
     {
         var errors = new List<object>();
+        if (directory == null)
+        {
+            LegacyErrors = LegacyRecovery.Restore();
+            foreach (string message in LegacyErrors)
+                errors.Add(new { path = Path.Combine(AppPaths.Data, "labels.json"), message });
+        }
         var selected = journal.Entries.Where(entry => directory == null ||
             Path.GetDirectoryName(entry.Path)?.Equals(directory, StringComparison.OrdinalIgnoreCase) == true).ToArray();
         var groups = selected.GroupBy(entry => entry.Host, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -224,13 +231,7 @@ internal sealed class DisplayManager
             try
             {
                 if (!Directory.Exists(host.Directory))
-                {
-                    // Nothing can be visible any more; keeping the record would block every later restore.
-                    foreach (var entry in group) { journal.Entries.Remove(entry); AppPaths.Log("restore: 目标目录已不存在，丢弃记录 " + entry.Path); }
-                    journal.Hosts.Remove(group.Key);
-                    Save();
-                    continue;
-                }
+                    throw new IOException("无法确认原目录的位置。请将目录移回原路径后重试，恢复记录和资源已保留。");
                 if (ShellNative.FileKey(host.Directory) != host.FileKey)
                     throw new IOException("恢复目录已移动或身份已改变；保留恢复记录，待重新绑定");
                 string file = System.IO.Path.Combine(host.Directory, "desktop.ini");

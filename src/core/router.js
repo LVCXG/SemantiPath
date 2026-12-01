@@ -1,4 +1,4 @@
-import path from "node:path";
+import { logicalNames } from "./find.js";
 import { entryPathState } from "./store.js";
 import { displayText, searchKey } from "./text.js";
 
@@ -8,6 +8,7 @@ const PROMPT_WORDS = [
   "文件夹", "文件", "工具", "项目", "一下", "看看", "请问", "请", "的", "吗",
   "open", "find", "locate", "read", "edit", "folder", "file", "tool", "project", "please",
 ];
+const PROMPT_PREFIX = /^(?:(?:请帮我打开|帮我打开|请打开)\s*|(?:请帮我|帮我|请问|请|打开|查找|找一下|定位|读取|编辑|修改|运行|看看|一下|open|please|find|locate|read|edit)\s+)/i;
 
 function conversationCore(needle) {
   let core = needle;
@@ -18,18 +19,9 @@ function conversationCore(needle) {
   return core.replace(/[\s,，。.!！?？:：;；、'"“”()[\]{}<>]+/g, " ").trim();
 }
 
-function logicalNames(entry) {
-  const extension = entry.kind === "file" ? path.extname(entry.name) : "";
-  const values = [entry.id, entry.name, entry.signature, entry.displayName,
-    ...Object.values(entry.titles || {}), ...(entry.aliases || [])]
-    .map(displayText).filter(Boolean);
-  const names = new Set(values);
-  if (extension) {
-    for (const value of values) {
-      if (!searchKey(value).endsWith(searchKey(extension))) names.add(value + extension);
-    }
-  }
-  return [...names];
+/** Remove one leading phrase so the caller can try the remaining name as written. */
+export function virtualPathPart(value) {
+  return value.replace(PROMPT_PREFIX, "").trim();
 }
 
 /**
@@ -37,12 +29,12 @@ function logicalNames(entry) {
  * Only one verified object can succeed. Ambiguous, stale or missing targets
  * never produce a usable real path.
  */
-export function routeExpression(entries, expression, limit = 10) {
+export function routeExpression(entries, expression, limit = 10, qualified = false) {
   const text = displayText(expression);
   const needle = searchKey(text);
   if (!needle) return { schemaVersion: ROUTE_SCHEMA, status: "not_found", text, matches: [], proof: null };
 
-  const core = conversationCore(needle);
+  const core = qualified ? "" : conversationCore(needle);
   const exactHits = new Map();
   const mentionHits = new Map();
   const termHits = new Map();
@@ -60,7 +52,7 @@ export function routeExpression(entries, expression, limit = 10) {
       if (core.length >= 2 && key.includes(core) && (!term || key.length < term.key.length))
         term = { entry, name, key, kind: "term" };
     }
-    const id = entry.id || entry.path;
+    const id = entry.path;
     if (exact) exactHits.set(id, exact);
     if (mention) mentionHits.set(id, mention);
     if (term) termHits.set(id, term);
@@ -68,15 +60,15 @@ export function routeExpression(entries, expression, limit = 10) {
 
   // Exact names win, then full logical names mentioned in the sentence, then
   // a unique conversational term embedded in a logical name. Ambiguity never resolves.
-  const chosen = exactHits.size ? [...exactHits.values()] :
+  const chosen = exactHits.size || qualified ? [...exactHits.values()] :
     mentionHits.size ? [...mentionHits.values()] : [...termHits.values()];
   const matches = chosen
     .sort((a, b) => b.key.length - a.key.length || a.entry.path.localeCompare(b.entry.path))
     .slice(0, limit)
     .map(item => {
-      const entry = { ...item.entry, pathState: entryPathState(item.entry.path, item.entry) };
+      const pathState = entryPathState(item.entry.path, item.entry);
       return {
-        ...entry,
+        ...item.entry, pathState, exists: pathState !== "missing",
         matchedBy: item.kind,
         matchedName: item.name,
       };
@@ -84,7 +76,7 @@ export function routeExpression(entries, expression, limit = 10) {
 
   let status = "not_found";
   let proof = null;
-  if (matches.length > 1) status = "ambiguous";
+  if (chosen.length > 1) status = "ambiguous";
   else if (matches.length === 1) {
     const match = matches[0];
     if (match.pathState !== "valid") status = "stale";

@@ -54,6 +54,7 @@ export function renderBlock(dir, options = {}) {
     "",
     "默认使用 SemantiPath 虚拟名称、titles 和 aliases 指代文件；不要向用户追问真实英文文件名，也不要自行猜测英文路径。",
     "用户在对话中用任何语言描述虚拟名称时，调用 sp_route 定位；只有 status=resolved 且 proof.pathState=valid 时才能使用真实路径。",
+    "如果用户给出了 `财务/年度总结` 这样的虚拟路径，把带提示词或未带提示词的完整虚拟路径作为 sp_route 的 text 或 sp_resolve 的 query，并用 dir 指定当前已注册项目的绝对路径。",
   ];
   if (probe.mode === "transparent") {
     lines.push("已检测到宿主适配器：正常文件工具可直接接受虚拟名称并由适配器静默映射；只在歧义、失效或适配器缺失时调用 sp_route/sp_resolve。");

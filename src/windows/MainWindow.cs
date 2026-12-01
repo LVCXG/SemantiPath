@@ -767,7 +767,7 @@ internal sealed partial class MainWindow : Form
     }
     private async Task ConnectAi()
     {
-        using var dialog = new HostPairingDialog(controller);
+        using var dialog = new HostPairingDialog(controller, libraryRoots, currentDirectory);
         dialog.ShowDialog(this);
         await RefreshPairing();
     }

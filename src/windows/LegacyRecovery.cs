@@ -24,8 +24,9 @@ internal static class LegacyRecovery
 
         using (document)
         {
-            if (!document.RootElement.TryGetProperty("folders", out var folders) || folders.ValueKind != JsonValueKind.Object)
-                return errors;
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("folders", out var folders) || folders.ValueKind != JsonValueKind.Object)
+                return ["旧版显示记录格式无效，原文件已保留。"];
 
             var entries = folders.EnumerateObject().ToArray();
             if (entries.Length == 0) return errors;

@@ -80,5 +80,3 @@ export function applyHarnessAdaptation(dir, options = {}) {
   });
   return { ...plan, current: true, shims, written };
 }
-
-export { ADAPT_SCHEMA };

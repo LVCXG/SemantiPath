@@ -3,6 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { addRoot, setEntry } from "../src/core/store.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cli = path.join(root, "src", "cli", "index.js");
@@ -11,6 +14,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "sp-smoke-"));
 const sandboxRoot = path.join(home, "sandbox");
 const sandbox = path.join(sandboxRoot, "编程沙盒");
 const env = { ...process.env, SEMANTIPATH_HOME: home, SEMANTIPATH_APP: path.join(home, "not-built.exe") };
+process.env.SEMANTIPATH_HOME = home;
 
 function step(message) {
   console.log(`[smoke] ${message}`);
@@ -47,6 +51,14 @@ if (!init.stdout.includes("已注册")) die(`sp init 输出异常: ${init.stdout
 step("执行 scan --write");
 const scan = spawnSync(process.execPath, [cli, "scan", sandbox, "--write"], { env, encoding: "utf8" });
 if (scan.status !== 0) die(`sp scan 失败:\n${scan.stderr}`);
+
+for (const [name, title, body] of [["opener", "打开器", "correct fixture"], ["lookalike", "器", "wrong fixture"]]) {
+  const dir = path.join(sandbox, name);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "guide.txt"), body);
+  setEntry(sandbox, name, { titles: { zh: title } });
+  setEntry(dir, "guide.txt", { titles: { zh: "读取说明" } });
+}
 
 step("启动 MCP server(stdio)");
 const child = spawn(process.execPath, [server], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -102,13 +114,12 @@ notify("notifications/initialized");
 
 const tools = await request(2, "tools/list", {});
 const names = (tools.result?.tools || []).map((tool) => tool.name);
-for (const expected of ["sp_find", "sp_resolve", "sp_route", "sp_verify", "sp_list", "sp_propose", "sp_sign", "sp_capabilities", "sp_context", "sp_probe", "sp_adapt"]) {
+for (const expected of ["sp_find", "sp_resolve", "sp_route", "sp_verify", "sp_list", "sp_roots", "sp_propose", "sp_capabilities", "sp_context", "sp_probe", "sp_adapt"]) {
   if (!names.includes(expected)) die(`tools/list 缺少 ${expected}(现有: ${names.join(", ")})`);
 }
 step(`工具齐备: ${names.join(", ")}`);
 const findTool = tools.result.tools.find((tool) => tool.name === "sp_find");
-const signTool = tools.result.tools.find((tool) => tool.name === "sp_sign");
-if (!findTool?.description.includes("adapterMode") || !signTool?.description.includes("sp_capabilities"))
+if (!findTool?.description.includes("adapterMode") || names.includes("sp_sign"))
   die("tool descriptions must be capability-aware");
 
 const capabilities = await request(6, "tools/call", { name: "sp_capabilities", arguments: {} });
@@ -119,6 +130,12 @@ if (typeof capability.requiresResolveBeforeOpen !== "boolean" ||
     capability.virtualNamesDefault !== true || capability.naturalLanguageRoute !== true ||
     capability.strictResolution !== true || capability.customLanguageTags !== true ||
     !capability.aliasAwareHostAdapterRecommended) die("sp_capabilities contract missing");
+const rootsResult = await request(10, "tools/call", { name: "sp_roots", arguments: {} });
+const rootsPayload = rootsResult.result?.structuredContent;
+if (!rootsPayload || !Array.isArray(rootsPayload.roots) || rootsPayload.roots.length === 0 ||
+    typeof rootsPayload.totalSignatures !== "number") die("sp_roots must return registered roots and signature count");
+step(`sp_roots 返回 ${rootsPayload.roots.length} 个根目录 ✓`);
+
 const contextResult = await request(7, "tools/call", { name: "sp_context", arguments: { dir: sandbox } });
 if (contextResult.result?.structuredContent?.schemaVersion !== "semantipath.agent.v1") die("sp_context schema missing");
 
@@ -147,11 +164,32 @@ if (cliVerify.status !== 0 || cliVerify.stdout.trim() !== routed.result.structur
   die(`CLI sp_verify 失败: ${cliVerify.stdout}${cliVerify.stderr}`);
 step("CLI sp_verify 输出真实路径 ✓");
 
-step("sp_sign 写入 titles(多语言显示名)");
+const scopedRequest = async (id, name, args) =>
+  (await request(id, "tools/call", { name, arguments: args })).result?.structuredContent;
+const multiple = await scopedRequest(12, "sp_route", { text: "读取说明", dir: sandbox, limit: 1 });
+if (multiple?.status !== "ambiguous" || multiple.proof !== null || multiple.matches.length !== 1)
+  die("MCP limit=1 must keep ambiguous results blocked");
+const scoped = await scopedRequest(13, "sp_route", { text: "打开 打开器/读取说明", dir: sandbox });
+if (scoped?.status !== "resolved" || scoped.proof?.pathState !== "valid") die("MCP scoped route failed");
+const checked = await scopedRequest(14, "sp_verify", { proof: scoped.proof });
+if (!checked?.verified || !checked.path || fs.readFileSync(checked.path, "utf8") !== "correct fixture")
+  die("MCP scoped route did not lead to the correct file content");
+const exact = await scopedRequest(15, "sp_resolve", { query: "打开器/读取说明", dir: sandbox });
+if (exact?.status !== "resolved" || exact.matches[0]?.path !== checked.path) die("MCP scoped resolve differs from route");
+step("同名样本经 MCP 路由、核验并读取正确正文 ✓");
+
+fs.renameSync(checked.path, path.join(path.dirname(checked.path), "moved.txt"));
+fs.writeFileSync(checked.path, "different object at the old path");
+const stale = await scopedRequest(16, "sp_route", { text: "打开器/读取说明", dir: sandbox });
+const oldProof = await scopedRequest(17, "sp_verify", { proof: scoped.proof });
+if (stale?.status !== "stale" || stale.proof !== null || oldProof?.verified !== false || oldProof.path !== null)
+  die("MCP must reject a stale signature and its old proof after a path is reused");
+step("原路径被其他文件占用时，MCP 拒绝旧签名和旧凭证 ✓");
+
 const signRoot = path.join(home, "sign-test");
 const signTarget = path.join(signRoot, "sample");
 fs.mkdirSync(signTarget, { recursive: true });
-await request(5, "tools/call", {
+const denied = await request(5, "tools/call", {
   name: "sp_sign",
   arguments: {
     path: signTarget,
@@ -160,11 +198,38 @@ await request(5, "tools/call", {
     titles: { en: "Sign Test Folder" },
   },
 });
-const aliasData = JSON.parse(fs.readFileSync(path.join(signRoot, ".alias.json"), "utf8"));
-if (aliasData.entries?.sample?.titles?.en !== "Sign Test Folder") {
-  die(`sp_sign titles 未写入: ${JSON.stringify(aliasData.entries?.sample)}`);
+if (!(denied.error || denied.result?.isError) || fs.existsSync(path.join(signRoot, ".alias.json")))
+  die("MCP must reject sp_sign without writing");
+const outside = await request(11, "tools/call", { name: "sp_context", arguments: { dir: signTarget } });
+if (!outside.result?.isError) die("MCP must reject an unregistered path");
+
+addRoot(signRoot);
+setEntry(signRoot, "sample", { titles: { zh: "不在选定目录" } });
+const scopedClient = new Client({ name: "sp-scoped-smoke", version: "1.0.0" });
+let scopedFailure;
+try {
+  await scopedClient.connect(new StdioClientTransport({
+    command: process.execPath, args: [server, "--lookup-root", sandbox], env,
+  }));
+  const names = (await scopedClient.listTools()).tools.map(tool => tool.name).sort().join(",");
+  if (names !== "sp_resolve,sp_route,sp_verify") throw new Error("Scoped connector exposed other tools");
+  const resolve = args => scopedClient.callTool({ name: "sp_resolve", arguments: args });
+  const found = await resolve({ query: "lookalike/读取说明" });
+  const hidden = await resolve({ query: "不在选定目录" });
+  const rejected = await resolve({ query: "不在选定目录", dir: signRoot });
+  if (found.structuredContent?.status !== "resolved" || hidden.structuredContent?.status !== "not_found" || !rejected.isError)
+    throw new Error("Scoped connector failed to confine lookup to the selected directory");
+  const proof = (await scopedClient.callTool({ name: "sp_route", arguments: { text: "lookalike/读取说明" } })).structuredContent.proof;
+  const checked = await scopedClient.callTool({ name: "sp_verify", arguments: { proof } });
+  if (checked.structuredContent?.path !== found.structuredContent.matches[0].path)
+    throw new Error("Scoped connector failed to verify the result");
+} catch (error) {
+  scopedFailure = error;
+} finally {
+  await scopedClient.close();
 }
-step("sp_sign titles ✓");
+if (scopedFailure) die(scopedFailure.message);
+step("独立连接器仅公开当前范围的解析与核验 ✓");
 
 clearTimeout(timeout);
 child.kill();

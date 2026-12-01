@@ -4,8 +4,12 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { HARNESS_RULES } from "./harness-probe.js";
+import { inspectMcpConfig } from "./vscode-config.js";
+import { readJsonFile } from "../core/util.js";
 
 const LINK_NAME = "semantipath";
+const WORKBUDDY = "workbuddy-desktop";
 const COMMAND_TIMEOUT = 5000;
 
 function executable(name, env) {
@@ -105,12 +109,54 @@ function atomicWrite(file, text, expectedHash) {
   }
 }
 
-function locateWorkBuddy(env) {
-  if (process.platform !== "win32") return false;
-  const powershell = executable("powershell", env) || "powershell.exe";
-  const result = run(powershell, ["-NoProfile", "-NonInteractive", "-Command",
-    "Get-StartApps | Where-Object { $_.Name -match 'WorkBuddy' } | Select-Object -First 1 -ExpandProperty AppID | ConvertTo-Json -Compress"], env);
-  return result.code === 0 && result.stdout.trim() && result.stdout.trim() !== "null";
+function locateCodexDesktop(env, runCommand) {
+  if (process.platform !== "win32") return null;
+  const powershell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = String.raw`
+$package = Get-AppxPackage -Name OpenAI.Codex -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($package) { $package.Version.ToString(); return }
+# The desktop executable can be named ChatGPT.exe. Check its package identity.
+$session = (Get-Process -Id $PID).SessionId
+foreach ($app in (Get-Process -Name ChatGPT,Codex -ErrorAction SilentlyContinue)) {
+  if ($app.SessionId -eq $session -and $app.Path -match '\\WindowsApps\\OpenAI\.Codex_([0-9.]+)_[^\\]+\\') {
+    $Matches[1]; return
+  }
+}`;
+  try {
+    const { code, stdout } = runCommand(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], env);
+    const version = stdout.trim();
+    return code === 0 && /^\d+(?:\.\d+){3}$/.test(version) ? version : null;
+  } catch { return null; }
+}
+
+function locateStartApps(env, runCommand) {
+  if (process.platform !== "win32") return [];
+  const powershell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  try {
+    const result = runCommand(powershell, ["-NoProfile", "-NonInteractive", "-Command",
+      "Get-StartApps | Where-Object { $_.AppID -in 'WorkBuddy.WorkBuddy','Microsoft.VisualStudioCode' } | Select-Object -ExpandProperty AppID"], env);
+    return result.code === 0 ? result.stdout.trim().split(/\r?\n/) : [];
+  } catch { return []; }
+}
+
+function workBuddyVersion(env, runCommand) {
+  if (process.platform !== "win32") return null;
+  const powershell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = String.raw`
+$shell = New-Object -ComObject WScript.Shell
+foreach ($base in @($env:APPDATA, $env:ProgramData)) {
+  if (!$base) { continue }
+  $link = Join-Path $base 'Microsoft\Windows\Start Menu\Programs\WorkBuddy.lnk'
+  if (!(Test-Path -LiteralPath $link -PathType Leaf)) { continue }
+  $app = $shell.CreateShortcut($link)
+  if ($app.Arguments -or [IO.Path]::GetFileName($app.TargetPath) -ne 'WorkBuddy.exe') { return }
+  (Get-Item -LiteralPath $app.TargetPath).VersionInfo.FileVersion
+  return
+}`;
+  try {
+    const result = runCommand(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], env);
+    return result.code === 0 ? result.stdout.trim() : null;
+  } catch { return null; }
 }
 
 export function discoverHosts(options = {}) {
@@ -145,10 +191,38 @@ export function discoverHosts(options = {}) {
       reason: supported ? "Hook support detected; user-scope changes apply across projects and require /hooks review or a new session." :
         !versionSupported ? "Requires CodeBuddy Code 1.16.0 or newer." : "Git Bash was not found; hook execution cannot be verified." });
   }
-  if ((!options.only || options.only === "workbuddy-desktop") && (options.detectWorkBuddy?.() ?? locateWorkBuddy(env))) {
-    hosts.push({ id: "workbuddy-desktop", name: "WorkBuddy", detected: true,
+  if (!options.only || options.only === "codex-desktop") {
+    const version = locateCodexDesktop(env, runCommand);
+    if (version) hosts.push({ id: "codex-desktop", name: "Codex 桌面版", detected: true, version,
       integration: "manual-mcp", mode: "manual", configurable: false,
-      reason: "No documented writable client configuration was found; use the client MCP settings to add SemantiPath." });
+      reason: "已发现 Codex 桌面版。请在 Codex 的 MCP 设置中核对 SemantiPath，再在新会话里验证工具可用性。" });
+  }
+  const apps = !options.only || ["workbuddy-desktop", "vscode"].includes(options.only) ? locateStartApps(env, runCommand) : [];
+  if ((!options.only || options.only === WORKBUDDY) && (options.detectWorkBuddy?.() ?? apps.includes("WorkBuddy.WorkBuddy"))) {
+    const version = workBuddyVersion(env, runCommand);
+    const profile = path.join(home, ".workbuddy");
+    const supported = version === "5.11.3" && !env.WORKBUDDY_CONFIG_DIR && !env.CODEBUDDY_CONFIG_DIR &&
+      !env.WORKBUDDY_INSTANCE_NUMBER && fs.lstatSync(profile, { throwIfNoEntry: false })?.isDirectory();
+    hosts.push({ id: WORKBUDDY, name: "WorkBuddy", detected: true, version, configurable: Boolean(supported),
+      ...(supported ? { configPath: path.join(profile, "mcp.json") } : {}),
+      integration: supported ? "mcp" : "manual-mcp", mode: supported ? "tool-call" : "manual",
+      reason: supported ? "仅查询选定签名库。配置保存后，请在 WorkBuddy 刷新连接器并按提示批准。"
+        : "自动配对仅支持已核对的 WorkBuddy 5.11.3 默认用户配置。" });
+  }
+  if ((!options.only || options.only === "vscode") && apps.includes("Microsoft.VisualStudioCode")) {
+    const configPath = env.APPDATA && path.isAbsolute(env.APPDATA) && !env.VSCODE_PORTABLE
+      ? path.join(env.APPDATA, "Code", "User", "mcp.json") : null;
+    hosts.push({ id: "vscode", name: "Visual Studio Code", detected: true, configPath,
+      integration: configPath ? "mcp" : "manual-mcp", mode: configPath ? "tool-call" : "manual", configurable: Boolean(configPath),
+      reason: configPath ? "仅适用于 Windows VS Code 默认用户配置。请在 VS Code 中用 MCP: Open User Configuration 核对路径。"
+        : "无法确定默认用户配置。请在 VS Code 中通过 MCP: Open User Configuration 手动接入。" });
+  }
+  for (const rule of HARNESS_RULES) {
+    if (options.only && options.only !== rule.id) continue;
+    const command = rule.executables.map(name => findExecutable(name, env)).find(Boolean);
+    if (!command || (rule.id === "copilot" && path.basename(path.dirname(command)).toLowerCase() === "copilot-shim")) continue;
+    hosts.push({ id: rule.id, name: rule.name, detected: true, integration: "resolve-first", mode: "manual", configurable: false,
+      reason: "已发现客户端命令。配对方式尚未验证，可在项目中使用 sp resolve 查询签名。" });
   }
   return hosts;
 }
@@ -216,6 +290,43 @@ function installFiles(options) {
   return { node, server, app, home: env.SEMANTIPATH_HOME };
 }
 
+function previewJsonHost(host, options) {
+  const workBuddy = host.id === WORKBUDDY;
+  const current = inspectMcpConfig(host.configPath, workBuddy);
+  const owned = ownedRecord(options, host.id);
+  const lookupRoot = options.lookupRoot ?? owned?.lookupRoot;
+  if (workBuddy && options.lookupRoot != null) {
+    const roots = readJsonFile(path.join(path.dirname(pairingsPath(options)), "config.json"))?.roots;
+    if (!path.isAbsolute(lookupRoot) || lookupRoot.startsWith("\\\\") || !Array.isArray(roots) ||
+        !roots.some(root => path.resolve(root).toLowerCase() === path.resolve(lookupRoot).toLowerCase()) ||
+        !fs.lstatSync(lookupRoot, { throwIfNoEntry: false })?.isDirectory() || fs.realpathSync(lookupRoot).startsWith("\\\\"))
+      throw new Error("请选择可用且已登记的本地签名库。");
+  }
+  const { command, args, env } = desiredCodexEntry(installFiles(options)).transport;
+  const desired = { type: "stdio", command, args: workBuddy ? [...args, "--lookup-root", lookupRoot] : args,
+    env: workBuddy ? { SEMANTIPATH_HOME: path.dirname(pairingsPath(options)) } : env };
+  if (![command, ...args].every(file => path.isAbsolute(file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()))
+    throw new Error("SemantiPath 的 Node 或 MCP 入口文件不存在，请检查安装目录。");
+  const existing = current.entry;
+  const present = existing !== undefined;
+  const matches = present && fingerprint(existing) === fingerprint(desired);
+  let action = owned ? "repair-missing" : "install";
+  let warning = host.reason;
+  if (present && ownsConfig(owned, existing)) action = matches ? "managed" : "update";
+  else if (present) {
+    action = matches ? "external" : "conflict";
+    warning = matches ? "已有兼容的 SemantiPath 条目，由宿主用户管理。"
+      : `${host.name} 已有同名条目或受管条目已被编辑。请核对后重试。`;
+  }
+  if (workBuddy && !lookupRoot && !present) action = "select-root";
+  const changes = ["install", "repair-missing", "update"].includes(action)
+    ? [{ file: host.configPath, operation: action === "update" ? "replace-owned-mcp-server" : "add-mcp-server",
+      name: LINK_NAME, command: desired }] : [];
+  const result = { host, action, changes, observedHash: current.raw == null ? null : hash(current.raw), warnings: [warning],
+    ...(workBuddy ? { lookupRoot } : {}) };
+  return { ...result, planId: hash(JSON.stringify(result)) };
+}
+
 function codebuddyHook(options) {
   const env = options.env || process.env;
   const node = (env.SEMANTIPATH_NODE || process.execPath).replace(/\\/g, "/");
@@ -236,6 +347,7 @@ export function previewHost(id, options = {}) {
     result.planId = hash(JSON.stringify(result));
     return result;
   }
+  if (id === "vscode" || id === WORKBUDDY) return previewJsonHost(host, options);
   if (id === "codex-cli") {
     const codex = (options.executable || executable)("codex", options.env || process.env);
     const current = getCodexServers({ ...host, executable: codex }, options);
@@ -297,8 +409,8 @@ export function hostStatuses(options = {}) {
   const checkedAt = new Date().toISOString();
   const rows = discoverHosts({ ...options, rememberCodexList: list => { codexList = list; } }).map(host => {
     try {
-      const { action, warnings } = previewHost(host.id, { ...options, discoveredHost: host, codexList });
-      return { host, action, warnings, checkedAt };
+      const { action, warnings, lookupRoot } = previewHost(host.id, { ...options, discoveredHost: host, codexList });
+      return { host, action, warnings, checkedAt, lookupRoot };
     } catch (error) {
       return { host, action: "error", warnings: [error.message], checkedAt };
     }
@@ -312,10 +424,32 @@ export function installHost(id, options = {}) {
   const preview = previewHost(id, options);
   if (options.previewId !== preview.planId) throw new Error("A current configuration preview is required before installation.");
   if (preview.action === "managed") return { ok: true, unchanged: true, host: preview.host };
+  if (id === WORKBUDDY && !options.lookupRoot) throw new Error("请选择签名库并重新预览。");
   if (preview.action === "external" || preview.action === "conflict" || preview.action === "manual")
     throw new Error(preview.warnings.join(" ") || "This host configuration is not owned by SemantiPath.");
   const env = options.env || process.env;
   const dataDir = options.dataDir || env.SEMANTIPATH_HOME || path.join(os.homedir(), ".semantipath");
+  if (id === "vscode" || id === WORKBUDDY) {
+    const { file, command } = preview.changes[0];
+    const current = inspectMcpConfig(file, id === WORKBUDDY);
+    if ((current.raw == null ? null : hash(current.raw)) !== preview.observedHash)
+      throw new Error("Host configuration changed after preview. Refresh and retry.");
+    const next = current.edit(command);
+    const previous = ownedRecord(options, id);
+    const backupPath = backup(file, dataDir, id);
+    const desiredFingerprint = fingerprint(command);
+    const record = { configPath: file, status: "pending", backupPath, lookupRoot: preview.lookupRoot,
+      fingerprint: current.entry === undefined ? undefined : fingerprint(current.entry), desiredFingerprint,
+      createdServers: !current.hasServers || previous?.createdServers === true,
+      createdFile: current.raw == null || previous?.createdFile === true };
+    savePairing(options, id, record);
+    atomicWrite(file, next, preview.observedHash);
+    const saved = inspectMcpConfig(file, id === WORKBUDDY).entry;
+    if (saved === undefined || fingerprint(saved) !== desiredFingerprint)
+      throw new Error("无法核对宿主配置，原文件的备份已保留。");
+    savePairing(options, id, { ...record, status: "installed", fingerprint: desiredFingerprint });
+    return { ok: true, backupPath, host: preview.host, mode: "tool-call" };
+  }
   if (id === "codex-cli") {
     const host = preview.host, codex = (options.executable || executable)("codex", env), files = installFiles(options);
     assertObserved(host.configPath, preview.observedHash);
@@ -382,6 +516,25 @@ export function removeHost(id, options = {}) {
   if (host.configPath) assertScope(ownedRecord(options, id), host.configPath);
   const env = options.env || process.env;
   const dataDir = options.dataDir || env.SEMANTIPATH_HOME || path.join(os.homedir(), ".semantipath");
+  if ((id === "vscode" || id === WORKBUDDY) && host.configurable) {
+    const file = host.configPath;
+    const current = inspectMcpConfig(file, id === WORKBUDDY);
+    const ownership = ownedRecord(options, id);
+    if (current.entry === undefined) { clearPairing(options, id); return { ok: true, unchanged: true }; }
+    if (!ownsConfig(ownership, current.entry))
+      throw new Error("SemantiPath 条目不属于本次安装或已被编辑。请在宿主中核对后重试。");
+    const next = current.edit(undefined, ownership.createdServers);
+    const backupPath = backup(file, dataDir, id);
+    const observedHash = hash(current.raw);
+    if (ownership.createdFile && next === "{}\n") {
+      assertObserved(file, observedHash);
+      fs.unlinkSync(file);
+    } else atomicWrite(file, next, observedHash);
+    if (inspectMcpConfig(file, id === WORKBUDDY).entry !== undefined)
+      throw new Error("SemantiPath 条目仍存在，请核对配置与备份。");
+    clearPairing(options, id);
+    return { ok: true, backupPath, removed: LINK_NAME };
+  }
   if (id === "codex-cli") {
     const current = getCodexServers({ ...host, executable: (options.executable || executable)("codex", env) }, options);
     const existing = current.find(item => item.name === LINK_NAME);

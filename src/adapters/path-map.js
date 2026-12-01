@@ -4,12 +4,12 @@ import { listEntries } from "../core/store.js";
 import { searchKey } from "../core/text.js";
 
 const normalize = searchKey;
-const inside = (root, target) => {
+export const inside = (root, target) => {
   const relative = path.relative(root, target);
   return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative));
 };
 
-function candidates(directory, segment) {
+function candidates(directory, segment, requireIdentity) {
   let entries;
   try { entries = listEntries(directory); }
   catch (error) { return { error: error.message }; }
@@ -27,13 +27,13 @@ function candidates(directory, segment) {
         : [alias];
     });
     if (normalize(entry.name) === needle) realMatches.push(entry);
-    if ([entry.id, ...titles, ...aliases].filter(Boolean).some(name => normalize(name) === needle))
+    if ([entry.id, ...titles, ...aliases, ...(requireIdentity ? [entry.signature, entry.displayName] : [])].filter(Boolean).some(name => normalize(name) === needle))
       matches.push(entry);
   }
   return { matches, realMatches };
 }
 
-export function resolveWorkspacePath(cwd, requestedPath) {
+export function resolveWorkspacePath(cwd, requestedPath, requireIdentity = false) {
   let root;
   try { root = fs.realpathSync(path.resolve(cwd)); }
   catch { return { status: "error", path: requestedPath, message: "Workspace root is not accessible." }; }
@@ -60,7 +60,7 @@ export function resolveWorkspacePath(cwd, requestedPath) {
   for (let index = 0; index < parts.length; index++) {
     const segment = parts[index];
     const last = index === parts.length - 1;
-    const found = candidates(parent, segment);
+    const found = candidates(parent, segment, requireIdentity);
     if (found.error) return { status: "error", path: requestedPath, message: found.error };
     const literalPath = path.resolve(parent, segment);
     const literalExists = fs.existsSync(literalPath);
@@ -69,6 +69,8 @@ export function resolveWorkspacePath(cwd, requestedPath) {
       try { literalRealPath = fs.realpathSync(literalPath); }
       catch { return { status: "error", path: requestedPath, message: "Could not inspect the literal workspace path." }; }
       if (!inside(root, literalRealPath)) return { status: "outside_workspace", path: requestedPath };
+      if (requireIdentity && found.realMatches.some(entry => entry.pathState !== "valid"))
+        return { status: "stale", path: requestedPath };
       const otherVirtualMatches = found.matches.filter(entry => {
         try { return fs.realpathSync(entry.path) !== literalRealPath; }
         catch { return true; }
@@ -83,11 +85,12 @@ export function resolveWorkspacePath(cwd, requestedPath) {
       parent = literalRealPath;
       continue;
     }
-    if (found.matches.length > 1)
-      return { status: "ambiguous", path: requestedPath, candidates: found.matches.map(entry => ({ id: entry.id, path: entry.path, name: entry.name, kind: "virtual_name" })) };
+    const matches = requireIdentity ? [...new Set([...found.matches, ...found.realMatches])] : found.matches;
+    if (matches.length > 1)
+      return { status: "ambiguous", path: requestedPath, candidates: matches.map(entry => ({ id: entry.id, path: entry.path, name: entry.name, kind: "virtual_name" })) };
 
-    if (found.matches.length === 1) {
-      const entry = found.matches[0];
+    if (matches.length === 1) {
+      const entry = matches[0];
       if (entry.pathState !== "valid")
         return { status: "stale", path: requestedPath, id: entry.id, pathState: entry.pathState };
       let next;
@@ -97,10 +100,11 @@ export function resolveWorkspacePath(cwd, requestedPath) {
       if (!last && entry.kind !== "directory") return { status: "not_directory", path: requestedPath, segment };
       parent = next;
       ids.push(entry.id);
-      mapped ||= normalize(segment) !== normalize(entry.name);
+      mapped = true;
       continue;
     }
 
+    if (requireIdentity) return { status: "not_found", path: requestedPath, segment };
     // Allow a new literal leaf under a mapped virtual directory for create/write tools.
     if (last && mapped) return { status: "mapped", path: literalPath, ids, createdLeaf: true };
     return { status: "unchanged", path: requestedPath };

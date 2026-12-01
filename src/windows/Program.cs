@@ -35,8 +35,6 @@ internal static class Program
                     settings.ResumeDisplay.Clear();
                     AppPaths.WriteJson(settingsPath, settings);
                 }
-                var legacyErrors = LegacyRecovery.Restore();
-                if (legacyErrors.Count > 0) AppPaths.Log("legacy recovery: " + string.Join("; ", legacyErrors));
                 var restore = new DisplayManager().Restore();
                 using var result = JsonDocument.Parse(JsonSerializer.Serialize(restore));
                 if (!result.RootElement.GetProperty("success").GetBoolean())
@@ -58,7 +56,7 @@ internal static class Program
         catch (Exception ex)
         {
             AppPaths.Log(ex.ToString());
-            if (!args.Contains("--headless")) MessageBox.Show("SemantiPath 无法启动：\n" + ex.Message + "\n\n恢复记录保留在 " + AppPaths.Data, "SemantiPath", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!args.Contains("--headless") && !args.Contains("--shutdown")) MessageBox.Show("SemantiPath 无法启动：\n" + ex.Message + "\n\n恢复记录保留在 " + AppPaths.Data, "SemantiPath", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         finally { singleInstance.ReleaseMutex(); }

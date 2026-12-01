@@ -79,7 +79,7 @@ node src/cli/index.js find 转码
 3. Copilot 调用 `sp_find` → 返回:
 
 ```text
-D:\DEMO\SemantiPath\demo\sandbox\编程沙盒\project-2024-final-v2
+<repo>\demo\sandbox\编程沙盒\project-2024-final-v2
 签名: 批量图片压缩与优化工具(PNG/JPG,支持目录递归)(来源 scan)
 ```
 
@@ -155,11 +155,17 @@ npm test
 ```
 
 ```text
-[smoke] 握手完成: semantipath@0.2.0
-[smoke] 工具齐备: sp_find, sp_list, sp_propose, sp_sign
+[smoke] 握手完成: semantipath@0.8.0
+[smoke] 工具齐备: sp_find, sp_resolve, sp_route, sp_verify, sp_list, sp_roots, sp_propose, sp_probe, sp_adapt, sp_capabilities, sp_context
+[smoke] sp_roots 返回 1 个根目录 ✓
 [smoke] sp_find("图片压缩") 命中 project-2024-final-v2 ✓
 [smoke] sp_find("canvas game") 命中 test-upload-3 ✓
-[smoke] sp_sign titles ✓
+[smoke] sp_route 从对话描述定位真实路径 ✓
+[smoke] sp_verify 二次核验 proof ✓
+[smoke] CLI sp_verify 输出真实路径 ✓
+[smoke] 同名样本经 MCP 路由、核验并读取正确正文 ✓
+[smoke] 原路径被其他文件占用时，MCP 拒绝旧签名和旧凭证 ✓
+[smoke] 独立连接器仅公开当前范围的解析与核验 ✓
 [smoke] PASS ✔  |  [sync] PASS ✔
 [desktop] 文件夹显示 'Demo Package' · 文件显示 '演示说明文件.txt' · '内部说明.txt'
 [desktop] PASS ✔  |  [watch] PASS ✔

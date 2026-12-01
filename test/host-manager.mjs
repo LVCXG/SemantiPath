@@ -115,6 +115,121 @@ function failLedgerFinalization(file, operation) {
 }
 
 try {
+  if (process.platform === "win32") scenario("WorkBuddy pairing binds consent to one registered root", () => {
+    const { home, options } = fixture("workbuddy-lifecycle");
+    const profile = path.join(home, ".workbuddy"), file = path.join(profile, "mcp.json"), id = "workbuddy-desktop";
+    const roots = ["first", "second", "unregistered"].map(name => fs.mkdtempSync(path.join(home, name)));
+    const [lookupRoot, second, unregistered] = roots;
+    const wb = { ...options, executable: () => null, detectWorkBuddy: () => true,
+      run: (_command, args) => args.at(-1).includes("WorkBuddy.lnk") ? ok("5.11.3") : ok("") };
+    const original = { setting: 1, mcpServers: { other: { command: "keep" } } };
+    writeJson(file, original);
+    writeJson(path.join(options.dataDir, "config.json"), { roots: [lookupRoot, second] });
+    assert.equal(previewHost(id, wb).action, "select-root");
+    assert.throws(() => previewHost(id, { ...wb, lookupRoot: unregistered }), /已登记/);
+    const scoped = { ...wb, lookupRoot }, preview = previewHost(id, scoped);
+    assert.throws(() => installHost(id, { ...wb, lookupRoot: second, previewId: preview.planId }), /preview/i);
+    assert.deepEqual(readJson(file), original);
+    const saved = installHost(id, { ...scoped, previewId: preview.planId });
+    assert.deepEqual(readJson(saved.backupPath), original);
+    assert.deepEqual(readJson(file).mcpServers.semantipath, { type: "stdio", command: process.execPath,
+      args: [options.env.SEMANTIPATH_MCP_SERVER, "--lookup-root", lookupRoot], env: { SEMANTIPATH_HOME: options.dataDir } });
+    assert.equal(hostStatuses(wb)[0].lookupRoot, lookupRoot);
+    assert.equal(install(id, scoped).unchanged, true);
+    assert.equal(install(id, { ...wb, lookupRoot: second }).ok, true);
+    const edited = readJson(file);
+    edited.mcpServers.semantipath.disabled = true;
+    writeJson(file, edited);
+    assert.throws(() => removeHost(id, wb), /已被编辑/);
+    delete edited.mcpServers.semantipath.disabled;
+    writeJson(file, edited);
+    assert.equal(removeHost(id, wb).ok, true);
+    assert.deepEqual(readJson(file), original);
+    assert.equal(previewHost(id, { ...wb, env: { ...wb.env, WORKBUDDY_CONFIG_DIR: profile } }).action, "manual");
+  });
+
+  if (process.platform === "win32") scenario("Pairing discovers VS Code and known CLI entries without running them", () => {
+    const { options } = fixture("known-harnesses");
+    const discovered = { ...options, env: { ...options.env, APPDATA: path.join(options.home, "Roaming") },
+      executable: name => ({ cursor: "C:/Cursor/cursor.cmd",
+      copilot: "C:/Code/bin/copilot-shim/copilot.exe" })[name], run: (_command, args) =>
+      args.at(-1).includes("Get-StartApps") ? ok("Microsoft.VisualStudioCode\n") : fail("not found") };
+    const rows = hostStatuses(discovered);
+    assert.deepEqual(rows.map(({ host, action }) => [host.id, action]), [["vscode", "install"], ["cursor", "manual"]]);
+    const entry = previewHost("vscode", discovered).changes[0].command;
+    assert.equal(entry.type, "stdio");
+    assert.equal(entry.command, process.execPath);
+    assert.deepEqual(entry.args, [options.env.SEMANTIPATH_MCP_SERVER]);
+  });
+
+  if (process.platform === "win32") scenario("VS Code pairing preserves JSONC, profile scope, and ownership", () => {
+    const { folder, options, ledgerPath } = fixture("vscode-lifecycle");
+    const appData = path.join(folder, "appdata");
+    const vs = { ...options, env: { ...options.env, APPDATA: appData }, executable: () => null,
+      run: (_command, args) => args.at(-1).includes("Get-StartApps") ? ok("Microsoft.VisualStudioCode\n") : fail("not found") };
+    const file = path.join(appData, "Code", "User", "mcp.json");
+    const portable = { ...vs, env: { ...vs.env, VSCODE_PORTABLE: path.join(folder, "portable") } };
+    assert.equal(previewHost("vscode", portable).action, "manual");
+    assert.equal(previewHost("vscode", vs).host.configPath, file);
+    assert.equal(fs.existsSync(file), false, "preview must be read-only");
+    assert.equal(install("vscode", vs).ok, true);
+    assert.equal(readJson(file).servers.semantipath.type, "stdio");
+    assert.equal(removeHost("vscode", vs).ok, true);
+    assert.equal(fs.existsSync(file), false);
+
+    const original = '\uFEFF{\r\n  // Keep profile defaults\r\n  "servers": {\r\n    // Keep other server\r\n    "other": {"type":"http","url":"https://example.invalid"},\r\n  },\r\n  "inputs": [],\r\n}\r\n';
+    fs.writeFileSync(file, original);
+    const oldPreview = previewHost("vscode", vs);
+    const current = original + "// External edit\r\n";
+    fs.writeFileSync(file, current);
+    assert.throws(() => installHost("vscode", { ...vs, previewId: oldPreview.planId }), /preview/i);
+    const installed = install("vscode", vs);
+    assert.equal(fs.readFileSync(installed.backupPath, "utf8"), current);
+    assert.equal(hostStatuses(vs).find(row => row.host.id === "vscode").action, "managed");
+    const installedText = fs.readFileSync(file, "utf8");
+    assert.equal(install("vscode", vs).unchanged, true);
+    assert.equal(fs.readFileSync(file, "utf8"), installedText);
+    const newerServer = path.join(folder, "new-server.mjs");
+    fs.writeFileSync(newerServer, "// New install fixture\n");
+    const newer = { ...vs, env: { ...vs.env, SEMANTIPATH_MCP_SERVER: newerServer } };
+    assert.equal(previewHost("vscode", newer).action, "update");
+    assert.equal(install("vscode", newer).ok, true);
+    const edited = fs.readFileSync(file, "utf8").replace('"type":"stdio"', '"type":"http"');
+    fs.writeFileSync(file, edited);
+    assert.equal(previewHost("vscode", newer).action, "conflict");
+    assert.throws(() => removeHost("vscode", newer), /已被编辑/);
+    assert.equal(fs.readFileSync(file, "utf8"), edited);
+    fs.writeFileSync(file, edited.replace('"semantipath": {"type":"http"', '"semantipath": {"type":"stdio"'));
+    assert.equal(removeHost("vscode", newer).ok, true);
+    assert.equal(fs.readFileSync(file, "utf8"), current);
+
+    for (const corrupt of ['{"servers": []}', '{"servers": {"semantipath":{},"semantipath":{}}}', '{"servers":']) {
+      fs.writeFileSync(file, corrupt);
+      assert.throws(() => previewHost("vscode", vs), /VS Code mcp\.json/);
+      assert.equal(fs.readFileSync(file, "utf8"), corrupt);
+    }
+    fs.writeFileSync(file, original);
+    failLedgerFinalization(ledgerPath, () => install("vscode", vs));
+    assert.equal(previewHost("vscode", vs).action, "managed");
+    assert.equal(removeHost("vscode", vs).ok, true);
+    assert.equal(fs.readFileSync(file, "utf8"), original);
+  });
+
+  if (process.platform === "win32") scenario("Codex Desktop discovery does not need a CLI on PATH", () => {
+    const { options } = fixture("codex-desktop-detection");
+    const desktop = { ...options, executable: () => null, detectWorkBuddy: () => true,
+      run: (_command, args) => {
+        assert.match(args.at(-1), /Get-AppxPackage -Name OpenAI\.Codex/);
+        return ok("26.1120.6357.0\n");
+      } };
+    const rows = hostStatuses(desktop);
+    assert.deepEqual(rows.map(({ host, action }) => [host.id, action]),
+      [["codex-desktop", "manual"], ["workbuddy-desktop", "manual"]]);
+    assert.equal(rows[0].host.configurable, false);
+    assert.deepEqual(previewHost("codex-desktop", desktop).changes, []);
+    assert.deepEqual(hostStatuses({ ...desktop, run: () => ok("") }).map(row => row.host.id), ["workbuddy-desktop"]);
+  });
+
   scenario("CodeBuddy discovery rejects unsupported versions and missing Bash", () => {
     const supported = fixture("discovery-supported");
     assert.equal(discoverHosts(supported.options)[0].configurable, true);

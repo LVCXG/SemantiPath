@@ -37,6 +37,8 @@ test/desktop-acceptance.mjs 会在真实桌面创建一个专用样本，必须�
 
 test/native/DesktopProbe.cs 同时回读 Shell 名称与真实桌面 UI Automation 名称。资源生成、API 返回和画面观测分别记录。docs/desktop-acceptance.json 为应用完整路径的循环验收证据。
 
+docs/app-*.png 是脱敏后的 UI 截图。test/ui-qa.ps1 默认不覆盖它们；只有设置 SEMANTIPATH_QA_UPDATE_SCREENSHOTS=1 才重新采集，采集后必须人工脱敏本机路径再提交。
+
 ## 桌面图标布局
 
 src/windows/DesktopLayout.cs 使用 Shell IFolderView 按真实解析身份记录坐标，同名翻译不再共用一个键。快照必须连续两次稳定且枚举无漏项；只在一次操作内缓存 PIDL 到解析名的映射。显示操作在专用 STA 线程执行，布局检查在请求完成前有界等待；退出后不会遗留后台纠偏任务。
@@ -61,7 +63,7 @@ Windows 方法：show、status、applyFolder、restoreFolder、restore、languag
 
 MCP 使用输出 schema、structuredContent 和兼容 JSON 文本。工具错误设置 isError。不提供网络监听、文件内容读取或任意代码执行接口。
 
-宿主配对只发现已知客户端和已知配置位置。Codex 使用其 MCP CLI；CodeBuddy hook 配置按 JSON 结构合并并要求新鲜预览。WorkBuddy 桌面端在确认公开可写配置契约前仅做检测，不写配置。
+宿主配对只发现已知客户端和已知配置位置。Codex CLI、Codex 桌面、CodeBuddy、VS Code 与 WorkBuddy 使用各自的接入方式，支持的版本、权限与已验证范围见 [宿主配对](HOST-PAIRING.md)。
 
 签名建议默认只使用元数据、README 摘录和筛选后的 package.json 字段。用户明确选择的文本正文每个文件最多 16 KiB；`sp_sign` 可要求匹配目标身份及材料摘要后才接受候选。
 
@@ -81,3 +83,5 @@ MCP 使用输出 schema、structuredContent 和兼容 JSON 文本。工具错误
 | 安装与分发 | 当前用户安装、自包含运行时 | [Inno Setup](https://jrsoftware.org/ishelp/)、[.NET deployment](https://learn.microsoft.com/en-us/dotnet/core/deploying/) |
 
 后续研究：更多文件类型和 Windows 构建验证、目录跨盘绑定界面、现代第一层右键菜单、跨语言语义召回。
+
+0.8 之后评估团队共享虚拟签名。候选方案是经 Git 共享对象 ID、仓库相对路径和多语言名称，每个工作副本独立确认文件身份。先验证不同机器和宿主能解析到各自工作副本中的同一逻辑目标，再测正确打开率与查找成本。

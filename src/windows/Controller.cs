@@ -37,7 +37,6 @@ internal sealed class Controller : IDisposable
     private readonly Dictionary<string, (long Modified, long Length)> knownManifests = new(StringComparer.OrdinalIgnoreCase);
     private bool watchInitialized;
     private readonly Dictionary<string, JsonElement> displayResults = new(StringComparer.OrdinalIgnoreCase);
-    private long operationGeneration;
     private string desiredState = "off";
     private string actualState = "restored";
     internal readonly Preferences Settings;
@@ -46,7 +45,6 @@ internal sealed class Controller : IDisposable
     internal bool QuitRequested { get; private set; }
     internal bool ShuttingDown { get; private set; }
     internal string? StartupError { get; private set; }
-    internal IReadOnlyList<string> LegacyRecoveryErrors { get; private set; } = [];
     internal event Action? Changed;
     internal event Action<string?>? ShowRequested;
     internal event Action? ExitRequested;
@@ -65,12 +63,6 @@ internal sealed class Controller : IDisposable
         bool migrate = Settings.DisplayOn || Settings.ActiveDirectories.Count > 0;
         Settings.DisplayOn = false;
         Settings.ActiveDirectories.Clear();
-        var legacyErrors = await shell.Run(() => LegacyRecovery.Restore());
-        if (legacyErrors.Count > 0)
-        {
-            LegacyRecoveryErrors = legacyErrors;
-            AppPaths.Log("legacy recovery: " + string.Join("; ", legacyErrors));
-        }
         if (display.Active.Count > 0)
         {
             try
@@ -80,6 +72,9 @@ internal sealed class Controller : IDisposable
                 await shell.Run(() => { display.FollowMoves(Entries(snapshot)); return true; });
             }
             catch (Exception ex) { AppPaths.Log("startup move reconciliation: " + ex.Message); }
+        }
+        if (display.Active.Count > 0 || File.Exists(Path.Combine(AppPaths.Data, "labels.json")))
+        {
             var restored = JsonSerializer.SerializeToElement(await Visual(() => display.Restore(), display.Active.Select(x => x.Path)));
             if (!restored.GetProperty("success").GetBoolean())
             { StartupError = "有显示名尚未恢复，请打开恢复记录。"; actualState = "failed"; }
@@ -98,7 +93,7 @@ internal sealed class Controller : IDisposable
         string.Equals(Path.GetDirectoryName(path), directory, StringComparison.OrdinalIgnoreCase);
     private object Status() => new { enabled = Enabled, count = display.Active.Count, language = Settings.Lang,
         recovery = display.Active.ToArray(), startupError = StartupError,
-        legacyRecoveryErrors = LegacyRecoveryErrors.ToArray(), display = new { items = displayResults.Values.ToArray() },
+        legacyRecoveryErrors = display.LegacyErrors.ToArray(), display = new { items = displayResults.Values.ToArray() },
         desiredState, actualState, activeDirectories = Settings.ActiveDirectories.ToArray(),
         activeDirectory = Settings.LastDirectory, workerPid = worker.ProcessId, shuttingDown = ShuttingDown };
     private JsonElement[] DisplayEntries(JsonElement snapshot)
@@ -108,7 +103,8 @@ internal sealed class Controller : IDisposable
     }
     private async Task<object> ApplyEntries(JsonElement[] entries, string? language)
     {
-        if (StartupError != null) throw new IOException("请先处理恢复错误: " + StartupError);
+        if (StartupError != null || display.LegacyErrors.Count > 0)
+            throw new IOException("请先处理恢复错误: " + (StartupError ?? display.LegacyErrors[0]));
         desiredState = "on";
         actualState = "applying";
         try
@@ -200,7 +196,7 @@ internal sealed class Controller : IDisposable
                 case "resumeDisplay" when local:
                     var failures = new List<string>();
                     result = new { failures };
-                    if (StartupError != null || LegacyRecoveryErrors.Count > 0 || Settings.ResumeDisplay.Count == 0) break;
+                    if (StartupError != null || display.LegacyErrors.Count > 0 || Settings.ResumeDisplay.Count == 0) break;
                     var activePaths = display.Active.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     var saved = Settings.ResumeDisplay.Where(item => !activePaths.Contains(item.Key)).ToArray();
                     foreach (var savedFolder in saved.GroupBy(item => Path.GetDirectoryName(item.Key), StringComparer.OrdinalIgnoreCase))
@@ -237,14 +233,12 @@ internal sealed class Controller : IDisposable
                         folder = workspace.GetProperty("folder"), folderError = workspace.GetProperty("folderError"), state = Status() };
                     break;
                 case "on":
-                    desiredState = "on"; operationGeneration++;
-                    result = await ApplyEntries(DisplayEntries(await worker.Call("snapshot")), Settings.Lang);
+                    desiredState = "on";                    result = await ApplyEntries(DisplayEntries(await worker.Call("snapshot")), Settings.Lang);
                     Settings.DisplayOn = false;
                     Settings.ActiveDirectories.Clear();
                     SaveSettings(); break;
                 case "off": case "restore":
-                    desiredState = "off"; operationGeneration++;
-                    Enabled = false;
+                    desiredState = "off";                    Enabled = false;
                     actualState = "restoring";
                     Settings.ResumeDisplay.Clear();
                     Settings.ActiveDirectories.Clear();
@@ -262,8 +256,7 @@ internal sealed class Controller : IDisposable
                     {
                         string directory = Path.GetFullPath(args.GetProperty("dir").GetString()!);
                         if (!Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
-                        desiredState = "on"; operationGeneration++;
-                        var listing = await worker.Call("browse", new { dir = directory });
+                        desiredState = "on";                        var listing = await worker.Call("browse", new { dir = directory });
                         var candidates = listing.GetProperty("entries").EnumerateArray()
                             .Where(entry => entry.GetProperty("pathState").GetString() == "valid" &&
                                 entry.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
@@ -287,8 +280,7 @@ internal sealed class Controller : IDisposable
                 case "restoreFolder":
                     {
                         string directory = Path.GetFullPath(args.GetProperty("dir").GetString()!);
-                        desiredState = "off"; operationGeneration++;
-                        foreach (var item in Settings.ResumeDisplay.Keys.Where(path => IsDirectChild(path, directory)).ToArray())
+                        desiredState = "off";                        foreach (var item in Settings.ResumeDisplay.Keys.Where(path => IsDirectChild(path, directory)).ToArray())
                             Settings.ResumeDisplay.Remove(item);
                         SaveSettings();
                         result = await Visual(() => display.Restore(directory), display.Active
@@ -310,7 +302,7 @@ internal sealed class Controller : IDisposable
                 case "language":
                     string? language = args.TryGetProperty("lang", out var value) && value.ValueKind != JsonValueKind.Null ? value.GetString() : null;
                     if (Settings.Lang == language) { result = new { ok = true, unchanged = true }; break; }
-                    Settings.Lang = language; operationGeneration++; SaveSettings();
+                    Settings.Lang = language; SaveSettings();
                     var active = display.Active.ToDictionary(item => item.Path, item => item.Id, StringComparer.OrdinalIgnoreCase);
                     if (!Enabled || desiredState != "on" || active.Count == 0) { result = new { ok = true }; break; }
                     var applied = Entries(await worker.Call("snapshot")).Where(entry =>
@@ -328,7 +320,7 @@ internal sealed class Controller : IDisposable
                 case "shutdown":
                     if (args.TryGetProperty("forgetDisplay", out var forget) && forget.ValueKind == JsonValueKind.True)
                     { Settings.ResumeDisplay.Clear(); SaveSettings(); }
-                    ShuttingDown = true; desiredState = "off"; operationGeneration++; Enabled = false; actualState = "restoring"; PauseWatching();
+                    ShuttingDown = true; desiredState = "off"; Enabled = false; actualState = "restoring"; PauseWatching();
                     try
                     {
                         result = await Visual(() => display.Restore(), display.Active.Select(x => x.Path));

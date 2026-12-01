@@ -1,10 +1,10 @@
-# SemantiPath 0.7.2 使用说明
+# SemantiPath 0.8.0 使用说明
 
 SemantiPath 给原桌面文件增加母语显示名，保留真实文件名、路径和内容。AI 通过同一份签名返回真实路径。
 
 ## 安装与开始
 
-1. 运行 SemantiPath-0.7.2-win-x64-setup.exe，安装到当前用户目录。支持 Windows 11 24H2 及以上的 x64 环境。
+1. 运行 SemantiPath-0.8.0-win-x64-setup.exe，安装到当前用户目录。支持 Windows 11 24H2 及以上的 x64 环境。
 2. 从开始菜单打开 SemantiPath。
 3. 点击“更换位置”打开文件夹，或用 Ctrl+L 输入路径。工作台只展示该目录的直接子项。打开文件夹卡片后，点击“进入文件夹”浏览下一层。
 4. 点卡片进入编辑页。选中文、English 或「自定义」来编辑这个项目的签名版本；真实文件名和路径单独显示。「复制路径」复制真实路径。
@@ -12,7 +12,7 @@ SemantiPath 给原桌面文件增加母语显示名，保留真实文件名、�
 
 应用范围是当前文件夹下已有签名且身份有效的直接子项。普通本地文件夹可尝试同步各种扩展名及无扩展名文件，结果以 Shell 名称回读为准。已有签名修改后会显示“已保存 · 待同步”，直到新的名称成功应用。
 
-原桌面仍限已完成实地验证的 8 类：文件夹、LNK、TXT、PDF、DOCX、PNG、ZIP、JS。0.7.1 的本机复验范围见 [项目说明](../README.md)。
+原桌面实测覆盖 55 类：文件夹、无扩展名文件、LNK、URL，以及常见文档、图片、音视频、脚本和可执行文件等。未列入的类型不宣称支持；结果以本机 Shell 名称回读为准。0.7.1 的本机复验范围见 [项目说明](../README.md)。
 
 普通文件的扩展名由 Shell 按现有系统设置处理；软件不改变“显示文件扩展名”选项。
 
@@ -58,7 +58,7 @@ sp host-remove codex-cli
 
 `sp_propose` 可为单个文件或文件夹准备签名材料。CLI 与 MCP 默认并且始终只返回元数据、文件夹 README 摘录和安全筛选后的 `package.json` 字段，不返回源文件正文。桌面 UI 可对当前选中的单个文本文件提供正文预览，上限 16 KiB；用户检查并勾选确认后，应用才允许复制到剪贴板。SemantiPath 不会自动发送给 AI，用户须自行决定是否粘贴到已配对的对话。
 
-在主窗口打开候选审核，粘贴或载入 AI 返回的 `candidates` JSON，点击“校验并预览”，再勾选要导入的候选。程序接入也可调用 `sp_sign`，并携带 `expectedIdentity`、`expectedMaterialHash` 和对应的 `contentPaths`。对象身份或素材变化时，应用会拒绝导入。成功导入只保存签名，应用 Windows 显示名仍需单独操作。
+在主窗口打开候选审核，粘贴或载入 AI 返回的 `candidates` JSON，点击“校验并预览”，再勾选要导入的候选。本地程序也可调用 `sp sign`，并携带 `expectedIdentity`、`expectedMaterialHash` 和对应的 `contentPaths`。对象身份或素材变化时，应用会拒绝导入。MCP 不提供签名写入。成功导入只保存签名，应用 Windows 显示名仍需单独操作。
 
 ## Agent 工作区
 
@@ -68,11 +68,15 @@ Agent 优先读取当前项目的 AGENTS.md 和 .alias.json。运行 sp mount �
 | --- | --- |
 | sp_find | 搜索用途、别名、多语言名称、真实名称 |
 | sp_resolve | 精确解析对象 ID 或名称 |
+| sp_route | 从自然语言描述严格定位唯一对象 |
+| sp_verify | 打开或编辑前用 proof 二次核验身份与路径 |
 | sp_list | 查看签名和管理目录 |
+| sp_roots | 列出已注册根目录和签名总数，只读 |
 | sp_propose | 读取文件夹素材，供 AI 建议签名 |
-| sp_sign | 保存签名及多语言名称 |
 | sp_capabilities | 返回 Agent 路径解析约定 |
 | sp_context | 导出当前目录的 Agent 签名上下文 |
+| sp_probe | 扫描已安装宿主与适配器能力 |
+| sp_adapt | 探测宿主并更新指令源和最小 shim |
 
 sp_resolve 返回：
 

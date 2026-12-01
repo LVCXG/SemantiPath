@@ -7,16 +7,16 @@
 #ifdef QaInstall
   #define AppIdentity "{{BF3601DA-4D66-44ED-A708-3A1063F795F3}"
   #define AppLabel "SemantiPath QA"
-  #define SetupName "SemantiPath-0.7.2-QA-setup"
+  #define SetupName "SemantiPath-0.8.0-QA-setup"
 #else
   #define AppIdentity "{{710AC302-307B-4E27-A2D7-34D38DD33A11}"
   #define AppLabel "SemantiPath"
-  #define SetupName "SemantiPath-0.7.2-win-x64-setup"
+  #define SetupName "SemantiPath-0.8.0-win-x64-setup"
 #endif
 [Setup]
 AppId={#AppIdentity}
 AppName={#AppLabel}
-AppVersion=0.7.2
+AppVersion=0.8.0
 AppPublisher=SemantiPath contributors
 DefaultDirName={localappdata}\Programs\SemantiPath
 DefaultGroupName={#AppLabel}

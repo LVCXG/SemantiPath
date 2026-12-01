@@ -12,8 +12,8 @@ const HELP = [
   "sp init [目录]                         注册签名库",
   "sp sign <路径> <用途> [--alias 词] [--title lang=名称]",
   "sp find <关键词> [--json] [--limit N]   搜索签名",
-  "sp resolve <名称或 ID> [--json]         只解析唯一有效对象",
-  "sp route <对话描述> [--json]             从自然语言中严格定位唯一虚拟签名",
+  "sp resolve <名称或 ID> [--dir 目录] [--json]  只解析唯一有效对象",
+  "sp route <对话描述> [--dir 目录] [--json]     从自然语言中严格定位唯一虚拟签名",
   "sp verify <proof-json|-> [--json]        核验 route/proof 是否仍指向有效对象",
   "sp list [目录] [--json] / sp roots      查看签名与目录",
   "sp scan [目录] [--write]                生成本地签名建议",
@@ -37,8 +37,8 @@ const HELP = [
 
 function parse(argv) {
   const flags = { aliases: [], titles: [] }, args = [];
-  const booleans = new Set(["write", "json", "markdown", "check", "prune", "open", "refresh"]);
-  const values = new Set(["alias", "title", "limit", "lang", "source", "format", "plan-id"]);
+  const booleans = new Set(["write", "json", "markdown", "check", "prune", "refresh"]);
+  const values = new Set(["alias", "title", "limit", "source", "format", "plan-id", "dir"]);
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
     if (!token.startsWith("--")) { args.push(token); continue; }
@@ -81,10 +81,10 @@ async function main() {
     }
     case "find": case "resolve":
       if (!args.length) throw new Error("查询不能为空");
-      params = { query: args.join(" "), limit: Number(flags.limit || 10) }; break;
+      params = { query: args.join(" "), limit: Number(flags.limit || 10), dir: flags.dir }; break;
     case "route":
       if (!args.length) throw new Error("对话描述不能为空");
-      params = { text: args.join(" "), limit: Number(flags.limit || 10) }; break;
+      params = { text: args.join(" "), limit: Number(flags.limit || 10), dir: flags.dir }; break;
     case "verify": {
       if (!args.length) throw new Error("用法: sp verify <proof-json|->");
       const raw = args.join(" ") === "-" ? fs.readFileSync(0, "utf8") : args.join(" ");
@@ -98,10 +98,10 @@ async function main() {
     case "hosts": method = "hosts"; break;
     case "probe": params = { dir: args[0], refresh: Boolean(flags.refresh) }; break;
     case "adapt": method = flags.write ? "adaptApply" : "adapt"; params = { dir: args[0], refresh: Boolean(flags.refresh) }; break;
-    case "host-preview": method = "hostPreview"; params = { id: args[0] }; break;
+    case "host-preview": method = "hostPreview"; params = { id: args[0], lookupRoot: flags.dir }; break;
     case "host-install":
       if (!args[0] || !flags["plan-id"]) throw new Error("用法: sp host-install <宿主 ID> --plan-id <预览 ID>");
-      method = "hostInstall"; params = { id: args[0], previewId: flags["plan-id"] }; break;
+      method = "hostInstall"; params = { id: args[0], previewId: flags["plan-id"], lookupRoot: flags.dir }; break;
     case "host-remove": method = "hostRemove"; params = { id: args[0] }; break;
     case "scan": params = { dir, write: Boolean(flags.write) }; break;
     case "sync": params = { roots: args.length ? args.map(item => path.resolve(item)) : undefined,
@@ -127,7 +127,6 @@ async function main() {
         if (!target || !signature) throw new Error("每行需要路径<TAB>用途[<TAB>别名]");
         entries.push(await callCore("sign", { path: target, signature, aliases: aliases.split(",").map(value => value.trim()).filter(Boolean), source: "user" }));
       }
-      if (flags.show) await callCore("on");
       console.log(JSON.stringify({ signed: entries.length })); return;
     }
     case "install": case "uninstall": {
@@ -143,9 +142,7 @@ async function main() {
     case "off": case "status": break;
     default: throw new Error("未知命令: " + command + "\n" + HELP);
   }
-  if (command === "on" && flags.lang) await callCore("language", { lang: flags.lang });
   result = await callCore(method, params);
-  if (command === "on" && flags.open) await callCore("show");
   if (flags.json) { console.log(JSON.stringify(result, null, 2)); return; }
   if (command === "init") console.log("已注册: " + result.abs);
   else if (command === "find") { console.log("匹配 " + result.matches.length + " 项"); printEntries(result.matches); }

@@ -125,54 +125,6 @@ export function setEntry(dir, name, entry) {
 }
 
 /**
- * 批量签名:按父目录分组,每个目录只读写一次清单文件。
- * items: [{ path, signature, aliases? }]
- * 返回 { signed, skipped, dirs }
- */
-export function setEntriesBulk(items) {
-  const groups = new Map();
-  let skipped = 0;
-  for (const item of items) {
-    const abs = path.resolve(String(item.path || ""));
-    if (!abs || !fs.existsSync(abs)) {
-      skipped++;
-      continue;
-    }
-    const parent = path.dirname(abs);
-    if (parent === abs) {
-      skipped++;
-      continue;
-    }
-    const key = parent.toLowerCase();
-    if (!groups.has(key)) groups.set(key, { dir: parent, items: [] });
-    groups.get(key).items.push({
-      name: path.basename(abs),
-      abs,
-      signature: item.signature,
-      aliases: Array.isArray(item.aliases) ? item.aliases : [],
-    });
-  }
-
-  let signed = 0;
-  for (const group of groups.values()) {
-    const data = readAliasFile(group.dir);
-    migrationBackup(group.dir, data);
-    data.version = data.version ?? 0;
-    data.entries = data.entries || {};
-    for (const item of group.items) {
-      const previous = data.entries[item.name] || {};
-      const next = { ...previous, id: previous.id || randomUUID(), signature: item.signature, aliases: item.aliases, source: "user", updatedAt: nowIso() };
-      const identity = fileIdentity(item.abs);
-      if (identity) next.identity = identity;
-      data.entries[item.name] = next;
-      signed++;
-    }
-    writeAliasFile(group.dir, data);
-  }
-  return { signed, skipped, dirs: groups.size };
-}
-
-/**
  * 只刷新某个已存在条目的文件 ID(签名内容不动)。
  * 用于 scan --write / sync --write 给老条目补录身份。
  */

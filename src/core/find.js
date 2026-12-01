@@ -1,3 +1,4 @@
+import path from "node:path";
 import { entryPathState } from "./store.js";
 import { displayText, searchKey } from "./text.js";
 
@@ -57,20 +58,37 @@ export function findInEntries(entries, query, limit = 10) {
     .slice(0, limit);
 }
 
-export function resolveExact(entries, query) {
+export function logicalNames(entry) {
+  const extension = entry.kind === "file" ? path.extname(entry.name) : "";
+  const labels = [entry.signature, entry.displayName, ...Object.values(entry.titles || {})];
+  const names = new Set([entry.id, entry.name, ...labels, ...(entry.aliases || [])].map(displayText).filter(Boolean));
+  if (extension) {
+    const extensionKey = normalized(extension);
+    for (const name of [...names]) {
+      if (!normalized(name).endsWith(extensionKey)) names.add(name + extension);
+    }
+    // Explorer can show the label without the extension stored in the signature.
+    for (const label of labels.map(displayText)) {
+      if (label.length > extension.length && normalized(label.slice(-extension.length)) === extensionKey)
+        names.add(label.slice(0, -extension.length));
+    }
+  }
+  return [...names];
+}
+
+function resolveExact(entries, query) {
   const needle = normalized(String(query).trim());
   if (!needle) return [];
   const byId = entries.filter(entry => entry.id && normalized(entry.id) === needle);
   if (byId.length) return byId;
-  return entries.filter(
-    (entry) =>
-      [entry.name, entry.signature, entry.displayName, ...Object.values(entry.titles || {}), ...(entry.aliases || [])]
-        .filter(Boolean).some(value => normalized(value) === needle),
-  );
+  return entries.filter(entry => logicalNames(entry).some(value => normalized(value) === needle));
 }
 
 export function resolveQuery(entries, query) {
-  const matches = resolveExact(entries, query).map(entry => ({ ...entry, pathState: entryPathState(entry.path, entry) }));
+  const matches = resolveExact(entries, query).map(entry => {
+    const pathState = entryPathState(entry.path, entry);
+    return { ...entry, pathState, exists: pathState !== "missing" };
+  });
   if (!matches.length) return { status: "not_found", matches };
   if (matches.length > 1) return { status: "ambiguous", matches };
   return { status: matches[0].pathState === "valid" ? "resolved" : "stale", matches };

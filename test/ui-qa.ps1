@@ -150,7 +150,8 @@ $taskHash = (Get-FileHash -LiteralPath $taskTarget).Hash
 Find-Control 'AI pairing' | Out-Null
 Find-Control 'Virtual name' | Out-Null
 Find-Control '复制路径' | Out-Null
-if ($env:SEMANTIPATH_QA_TRANSIENT_SCREENSHOT -ne '1') {
+# Screenshots in docs are sanitized. Routine QA must not overwrite them with real local paths.
+if ($env:SEMANTIPATH_QA_UPDATE_SCREENSHOTS -eq '1') {
   Save-Window (Join-Path $taskRoot 'docs\app-editor-preview.png')
 }
 Open-Menu 'Signature actions'
@@ -189,7 +190,8 @@ if ($LASTEXITCODE -ne 0 -or $taskResolvedSignature.status -ne 'resolved' -or
     $taskResolvedSignature.matches[0].path -ne (Join-Path $taskQa 'library\annual-report.txt')) {
   throw 'The saved signature did not resolve to the original fixture.'
 }
-if ($env:SEMANTIPATH_QA_TRANSIENT_SCREENSHOT -ne '1') {
+# Screenshots in docs are sanitized. Routine QA must not overwrite them with real local paths.
+if ($env:SEMANTIPATH_QA_UPDATE_SCREENSHOTS -eq '1') {
   $taskImage = Join-Path $taskRoot 'docs\app-preview.png'
   (Find-Control '更换位置 ▾').SetFocus()
   Save-Window $taskImage
@@ -249,7 +251,8 @@ Find-Popup '恢复全部显示名' | Out-Null
 Invoke-Popup '完成'
 Invoke-Control 'AI pairing'
 Find-Popup '刷新配对状态' | Out-Null
-if ($env:SEMANTIPATH_QA_TRANSIENT_SCREENSHOT -ne '1') {
+# Screenshots in docs are sanitized. Routine QA must not overwrite them with real local paths.
+if ($env:SEMANTIPATH_QA_UPDATE_SCREENSHOTS -eq '1') {
   Save-Window (Join-Path $taskRoot 'docs\app-pairing-preview.png') (Find-Popup 'Close AI pairing' -WindowTitle 'AI 配对 · SemantiPath')
 }
 Invoke-Popup 'Close AI pairing'

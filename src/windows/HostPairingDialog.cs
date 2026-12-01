@@ -11,6 +11,8 @@ internal sealed class HostPairingDialog : Form
 
     private readonly Controller controller;
     private readonly ListBox hosts = new() { Dock = DockStyle.Fill, IntegralHeight = false, AccessibleName = "AI hosts" };
+    private readonly ComboBox scope = new() { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
+        AccessibleName = "WorkBuddy 查询目录", Visible = false };
     private readonly RichTextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, DetectUrls = false,
         ScrollBars = RichTextBoxScrollBars.Both, WordWrap = false, BorderStyle = BorderStyle.None, AccessibleName = "Pairing details" };
     private readonly WorkButton install = new() { Text = "预览后安装", AutoSize = true, Enabled = false };
@@ -25,9 +27,12 @@ internal sealed class HostPairingDialog : Form
     private bool canRemove;
     private static bool CanApply(string? action) => action is "install" or "update" or "repair-missing";
 
-    internal HostPairingDialog(Controller controller)
+    internal HostPairingDialog(Controller controller, string[] roots, string currentDirectory)
     {
         this.controller = controller;
+        scope.Items.AddRange(roots);
+        scope.SelectedIndex = Array.FindIndex(roots, path => path.Equals(currentDirectory, StringComparison.OrdinalIgnoreCase));
+        if (scope.SelectedIndex < 0 && roots.Length == 1) scope.SelectedIndex = 0;
         Text = "AI 配对 · SemantiPath";
         Size = new Size(940, 520); MinimumSize = new Size(790, 430);
         StartPosition = FormStartPosition.CenterParent; Font = new Font("Microsoft YaHei UI", 9.5f);
@@ -44,6 +49,7 @@ internal sealed class HostPairingDialog : Form
         var detailSurface = new Panel { Dock = DockStyle.Fill, BackColor = WorkbenchPalette.WorkPanel, Padding = new Padding(12) };
         listSurface.Controls.Add(hosts);
         detailSurface.Controls.Add(details);
+        detailSurface.Controls.Add(scope);
         WorkspaceTheme.Border(listSurface);
         WorkspaceTheme.Border(detailSurface);
         body.Controls.Add(listSurface, 0, 1);
@@ -80,22 +86,26 @@ internal sealed class HostPairingDialog : Form
         }
         close.Click += (_, _) => Close();
         hosts.SelectedIndexChanged += (_, _) => { if (!busy) ShowSelected(); };
+        scope.SelectedIndexChanged += (_, _) => { if (!busy) ShowSelected(); };
         preview.Click += async (_, _) => await Run(() => Inspect(false, true));
         previewAll.Click += async (_, _) => await Run(() => Inspect(true, true));
         refresh.Click += async (_, _) => await Run(() => LoadHosts(true));
         install.Click += async (_, _) => await Run(InstallSelected);
         remove.Click += async (_, _) => await Run(RemoveSelected);
-        copy.Click += (_, _) => CopyManualConfig();
+        copy.Click += (_, _) => { if (Selected?.Id != WorkBuddy) CopyManualConfig(); };
+        hosts.SelectedIndexChanged += (_, _) => copy.Visible = Selected?.Id != WorkBuddy;
         Shown += async (_, _) => await Run(() => LoadHosts());
         FormClosing += (_, args) => { if (busy) args.Cancel = true; };
     }
 
     private HostItem? Selected => hosts.SelectedItem as HostItem;
+    private const string WorkBuddy = "workbuddy-desktop";
 
     private async Task Run(Func<Task> action)
     {
         if (busy) return;
         busy = true;
+        scope.Enabled = false;
         hosts.Enabled = preview.Enabled = previewAll.Enabled = refresh.Enabled = close.Enabled = install.Enabled = remove.Enabled = false;
         try { await action(); }
         catch (Exception ex) { details.Text = ex.Message; plans.Clear(); canRemove = false; }
@@ -123,7 +133,10 @@ internal sealed class HostPairingDialog : Form
             string name = item.GetProperty("name").GetString()!;
             bool configurable = item.GetProperty("configurable").GetBoolean();
             statuses[id] = status;
-            string state = StateLabel(status.GetProperty("action").GetString());
+            if (id == WorkBuddy && status.TryGetProperty("lookupRoot", out var savedRoot) && savedRoot.GetString() is { } root)
+                scope.SelectedIndex = Array.FindIndex(scope.Items.Cast<string>().ToArray(),
+                    path => path.Equals(root, StringComparison.OrdinalIgnoreCase));
+            string state = StateLabel(status.GetProperty("action").GetString(), id == WorkBuddy);
             int index = hosts.Items.Add(new HostItem(id, name, configurable, state));
             if (id == selectedId) hosts.SelectedIndex = index;
         }
@@ -132,18 +145,21 @@ internal sealed class HostPairingDialog : Form
         ShowSelected();
     }
 
-    private static string StateLabel(string? action) => action switch {
-        "managed" => "已配对", "install" => "未配对", "update" => "待更新",
+    private static string StateLabel(string? action, bool workBuddy) => action switch {
+        "managed" => workBuddy ? "配置已保存" : "已配对", "install" or "select-root" => "未配对", "update" => "待更新",
         "repair-missing" => "待修复", "external" => "已配置（外部）", "conflict" => "配置冲突",
         "error" => "检查失败", _ => "手动接入"
     };
 
     private void UpdateActions()
     {
-        preview.Enabled = !busy && Selected?.Configurable == true;
-        previewAll.Enabled = !busy && hosts.Items.Cast<HostItem>().Any(host => host.Configurable);
+        bool workBuddy = Selected?.Id == WorkBuddy;
+        scope.Enabled = !busy;
+        preview.Text = workBuddy ? "预览配对" : "预览配置变更";
+        preview.Enabled = !busy && Selected?.Configurable == true && (!workBuddy || scope.SelectedItem is string);
+        previewAll.Enabled = !busy && hosts.Items.Cast<HostItem>().Any(host => host.Configurable && host.Id != WorkBuddy);
         install.Enabled = !busy && plans.Count > 0;
-        install.Text = plans.Count > 1 ? $"应用 {plans.Count} 项配对" : "应用预览";
+        install.Text = plans.Count > 1 ? $"应用 {plans.Count} 项配对" : workBuddy ? "确认配对" : "应用预览";
         remove.Enabled = !busy && canRemove;
     }
 
@@ -151,16 +167,18 @@ internal sealed class HostPairingDialog : Form
     {
         plans.Clear();
         canRemove = false;
+        scope.Visible = Selected is { Id: WorkBuddy, Configurable: true };
         if (Selected is { } host && statuses.TryGetValue(host.Id, out var status))
         {
             var action = status.GetProperty("action").GetString();
             canRemove = action is "managed" or "update" or "repair-missing";
-            var lines = new List<string> { $"{host.Name} · {StateLabel(action)}" };
+            var lines = new List<string> { $"{host.Name} · {StateLabel(action, host.Id == WorkBuddy)}" };
             if (status.TryGetProperty("checkedAt", out var time) && time.TryGetDateTimeOffset(out var checkedAt))
                 lines.Add($"配置核对时间　{checkedAt.ToLocalTime():HH:mm:ss}");
             if (status.TryGetProperty("host", out var info))
             {
-                if (info.TryGetProperty("version", out var version)) lines.Add("宿主版本　" + version.GetString());
+                if (info.TryGetProperty("version", out var version) && version.GetString() is { Length: > 0 } number)
+                    lines.Add("宿主版本　" + number);
                 string? mode = info.GetProperty("mode").GetString();
                 lines.Add(mode switch {
                     "tool-call" => "接入方式　MCP 工具调用",
@@ -176,6 +194,8 @@ internal sealed class HostPairingDialog : Form
                 }
             }
             lines.AddRange(status.GetProperty("warnings").EnumerateArray().Select(x => x.GetString() ?? ""));
+            if (scope.Visible && scope.SelectedItem == null)
+                lines.Add(scope.Items.Count == 0 ? "请先在工作台登记一个签名库。" : "请在上方选择 WorkBuddy 可以查询的签名库。");
             details.Lines = lines.ToArray();
         }
         UpdateActions();
@@ -187,15 +207,18 @@ internal sealed class HostPairingDialog : Form
         canRemove = false;
         details.Text = "正在检查配置…";
         var lines = new List<string>();
-        IEnumerable<HostItem> selected = all ? hosts.Items.Cast<HostItem>() : Selected is { } item ? [item] : [];
+        IEnumerable<HostItem> selected = all ? hosts.Items.Cast<HostItem>().Where(host => host.Id != WorkBuddy)
+            : Selected is { } item ? [item] : [];
         foreach (var host in selected)
         {
             JsonElement result;
-            try { result = (JsonElement)await controller.Call("hostPreview", new { id = host.Id }); }
+            try { result = (JsonElement)await controller.Call("hostPreview", new {
+                id = host.Id, lookupRoot = host.Id == WorkBuddy ? scope.SelectedItem as string : null
+            }); }
             catch (Exception ex) { lines.Add($"{host.Name} · {ex.Message}"); continue; }
             var info = result.GetProperty("host");
             var action = result.GetProperty("action").GetString();
-            var state = StateLabel(action);
+            var state = StateLabel(action, host.Id == WorkBuddy);
             var version = info.TryGetProperty("version", out var v) ? v.GetString() : "";
             var mode = info.GetProperty("mode").GetString() switch {
                 "tool-call" => "MCP 工具调用", "transparent-structured-files" => "结构化路径映射", _ => "手动接入"
@@ -205,7 +228,13 @@ internal sealed class HostPairingDialog : Form
             if (showChanges && host.Configurable && CanApply(action))
             {
                 plans.Add(result);
-                lines.Add(JsonSerializer.Serialize(result.GetProperty("changes"), AppPaths.Json));
+                if (host.Id == WorkBuddy)
+                {
+                    lines.Add("查询目录　" + result.GetProperty("lookupRoot").GetString());
+                    lines.Add("写入位置　" + info.GetProperty("configPath").GetString());
+                    lines.Add("只提供签名查询和路径验证。点击「确认配对」保存。");
+                }
+                else lines.Add(JsonSerializer.Serialize(result.GetProperty("changes"), AppPaths.Json));
             }
             if (!all) canRemove = action is "managed" or "update" or "repair-missing";
             lines.Add("");
@@ -216,7 +245,11 @@ internal sealed class HostPairingDialog : Form
     private async Task InstallSelected()
     {
         if (plans.Count == 0) return;
-        if (!WorkspaceTheme.Confirm(this, "确认 AI 配对", $"将写入刚才预览的 {plans.Count} 项宿主配置。", "应用配对", "返回预览")) return;
+        bool workBuddy = plans.Count == 1 && plans[0].GetProperty("host").GetProperty("id").GetString() == WorkBuddy;
+        string message = workBuddy
+            ? "将向 WorkBuddy 用户配置写入仅限所选目录的只读 MCP 条目。"
+            : $"将写入刚才预览的 {plans.Count} 项宿主配置。";
+        if (!WorkspaceTheme.Confirm(this, "确认 AI 配对", message, "应用配对", "返回预览")) return;
         var results = new List<string>();
         foreach (var plan in plans)
         {
@@ -226,8 +259,9 @@ internal sealed class HostPairingDialog : Form
             details.Text = $"正在应用 {name} 的配对配置…";
             try
             {
-                await controller.Call("hostInstall", new { id, previewId = plan.GetProperty("planId").GetString() });
-                results.Add($"{name} · 已配置");
+                string? lookupRoot = plan.TryGetProperty("lookupRoot", out var root) ? root.GetString() : null;
+                await controller.Call("hostInstall", new { id, lookupRoot, previewId = plan.GetProperty("planId").GetString() });
+                results.Add(workBuddy ? $"{name} · 配置已保存，等待宿主确认并验证工具调用" : $"{name} · 已配置");
             }
             catch (Exception ex) { results.Add($"{name} · {ex.Message}"); }
         }

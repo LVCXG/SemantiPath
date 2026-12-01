@@ -56,9 +56,11 @@ try {
       ? fs.readFileSync(ext === ".exe" ? app : path.join(path.dirname(app), "ResourceSeed.dll"))
       : Buffer.from("original file contents");
     fs.writeFileSync(file, contents);
-    const signature = ext === ".pak" ? "包" : "译" + ext;
+    const signature = !ext ? "无扩展名" : ext === ".pak" ? "包" : "译" + ext;
     await callCore("sign", { path: file, signature });
-    assert.equal((await callCore("resolve", { query: signature })).matches[0].path, file);
+    const resolved = await callCore("resolve", { query: signature });
+    assert.equal(resolved.status, "resolved");
+    assert.equal(resolved.matches[0].path, file);
     samples.set(file, { signature, contents });
   }
   const generalApply = await callCore("applyFolder", { dir: tree });

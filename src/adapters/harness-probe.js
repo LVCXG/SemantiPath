@@ -185,10 +185,10 @@ function detectWorkBuddyDesktop(ctx) {
   if (!apps.some(name => /WorkBuddy/i.test(name))) return null;
   return base("workbuddy-desktop", "WorkBuddy desktop", {
     evidence: [evidence("start-app", "WorkBuddy")],
-    integration: "manual-mcp",
+    integration: "lookup-mcp",
     adapterState: "manual",
     confidence: "heuristic",
-    reason: "Client registration detected. No writable desktop config contract was verified; configure MCP manually.",
+    reason: "Client registration detected. Connect AI can manage a lookup-only MCP entry for supported versions; verify the connector in WorkBuddy.",
   });
 }
 
@@ -305,5 +305,4 @@ export function probeHarnesses(options = {}) {
   return result;
 }
 
-export const HARNESS_PROBE_SCHEMA = PROBE_SCHEMA;
 export const HARNESS_RULES = DEFAULT_RULES;

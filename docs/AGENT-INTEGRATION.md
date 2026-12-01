@@ -30,7 +30,10 @@ When the user mentions a virtual name in conversation, in any configured languag
 
 ~~~powershell
 sp route "请打开年度总结" --json
+sp route "打开 财务/年度总结" --dir . --json
 ~~~
+
+Use `--dir` for `sp route` or `sp resolve` to query a registered directory or a subdirectory. For MCP, pass its absolute path as `dir` and the qualified virtual path as `text` or `query`. If `dir` is omitted for a qualified path, a unique leading virtual directory is inferred from registered roots; multiple candidates return `ambiguous` instead of a guessed path. The resolver tries the names as written first. A command prefix separated by a space, such as `打开 财务/年度总结`, is also supported. An ambiguous or stale parent directory stops resolution.
 
 Use a returned path only when `status` is `resolved` and `proof.pathState` is `valid`. `matchedBy` reports exact, mention or term routing. Ambiguous, stale and not_found results must stop or ask the user; never guess a similar path. Re-check the proof immediately before opening or editing with `sp verify '<proof-json>' --json` (or MCP `sp_verify`); only `verified=true` with a non-null path is safe to use. For an exact-name fallback use `sp resolve "年度总结" --json`.
 
@@ -42,7 +45,7 @@ sp context emits schemaVersion semantipath.agent.v1 and lists only direct childr
 
 The repository includes a shared path mapper and extensible host profiles in src/adapters/, with first adapter examples for WorkBuddy Enterprise, CodeBuddy CLI, and Codex. Their event and permission contracts differ, so do not infer broad client compatibility from the shared mapper. The Codex example is deliberately limited to structured MCP reads because its input-rewrite hook requires an explicit allow decision. See AGENT-ADAPTERS.md for profile boundaries and adding further harnesses.
 
-MCP remains available for clients that support local stdio. It provides capabilities, context, search, proof verification, fallback resolution, listing, proposal, and signing tools. MCP alone is still a model-callable tool surface; transparent path mapping requires a host hook or filesystem adapter that intercepts the host's normal file tools. Keep MCP optional where that integration is unavailable.
+MCP remains available for clients that support local stdio. It provides capabilities, context, search, proof verification, fallback resolution, listing, and proposal tools. Tools that take explicit paths require a registered local root. MCP alone is still a model-callable tool surface; transparent path mapping requires a host hook or filesystem adapter that intercepts the host's normal file tools. Keep MCP optional where that integration is unavailable.
 
 ## Boundaries
 

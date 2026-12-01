@@ -3,15 +3,16 @@ import path from "node:path";
 import { addRoot, collectEntries, listEntries, loadConfig, readAliasFile, setEntry, writeAliasFile, entryPathState } from "./store.js";
 import { collectMaterial, scan } from "./scan.js";
 import { importCandidates, previewCandidates } from "./candidates.js";
-import { findInEntries, resolveQuery } from "./find.js";
-import { routeExpression } from "./router.js";
+import { findInEntries, logicalNames, resolveQuery } from "./find.js";
+import { ROUTE_SCHEMA, routeExpression, virtualPathPart } from "./router.js";
+import { inside, resolveWorkspacePath } from "../adapters/path-map.js";
 import { syncRoots } from "./sync.js";
 import { context } from "./mount.js";
 import { adaptHarness, applyHarnessAdaptation } from "./adapt.js";
 import { discoverHosts, hostStatuses, installHost, previewHost, removeHost } from "../adapters/host-manager.js";
 import { probeHarnesses } from "../adapters/harness-probe.js";
 import { fileIdentity, identityMatches } from "./identity.js";
-import { displayText, isLanguageTag, normalizeLanguageTag } from "./text.js";
+import { displayText, isLanguageTag, normalizeLanguageTag, searchKey } from "./text.js";
 
 const VERIFY_SCHEMA = "semantipath.verify.v1";
 
@@ -58,12 +59,55 @@ export function execute(method, args = {}) {
       return { query: args.query, scannedRoots: roots, totalSignatures: entries.length,
         matches: findInEntries(entries, args.query, args.limit ?? 10) };
     }
-    case "resolve": return resolveQuery(snapshot().entries, args.query);
     case "verify": return verifyProof(args.proof);
+    case "resolve":
     case "route": {
-      const entries = snapshot().entries.map(entry => ({ ...entry,
-        pathState: entryPathState(entry.path, entry), exists: fs.existsSync(entry.path) }));
-      return routeExpression(entries, args.text ?? args.query ?? "", args.limit ?? 10);
+      const text = displayText(args.text ?? args.query);
+      const parts = text.split(/[\\/]/).map(part => part.trim());
+      const qualified = parts.length > 1;
+      const blocked = status => method === "resolve" ? { status, matches: [] } :
+        { schemaVersion: ROUTE_SCHEMA, status, text, matches: [], proof: null };
+      let query = text, entries, scopeDir = args.dir;
+      if (qualified && !scopeDir) {
+        // Infer the registered root only when the leading virtual directory is unique.
+        const segment = searchKey(virtualPathPart(parts[0]));
+        const candidates = [...new Map(snapshot(true).entries.filter(entry =>
+          entry.kind === "directory" && segment &&
+          logicalNames(entry).some(name => searchKey(name) === segment) &&
+          entryPathState(entry.path, entry) === "valid" &&
+          roots.some(root => inside(path.resolve(root), path.resolve(entry.path)))
+        ).map(entry => [entry.path, entry])).values()];
+        if (candidates.length > 1) return blocked("ambiguous");
+        if (candidates.length === 1) scopeDir = roots.find(root => inside(path.resolve(root), path.resolve(candidates[0].path)));
+      }
+      if (scopeDir) {
+        const scope = fs.realpathSync(scopeDir);
+        if (!roots.some(root => inside(path.resolve(root), scope))) throw new Error("查询目录不在已注册范围内");
+        if (qualified) {
+          if (parts.some(part => !part || /^\.{1,2}$|:/.test(part))) throw new Error("请输入目录内的相对虚拟路径");
+          query = parts.pop();
+          // Prefer the exact first segment. A missing deeper segment must not redirect to another tree.
+          let parent = resolveWorkspacePath(scope, parts[0], true);
+          while (!args.literal && parent.status === "not_found") {
+            const next = virtualPathPart(parts[0]);
+            if (!next || next === parts[0] || /^\.{1,2}$|:/.test(next)) break;
+            parts[0] = next;
+            parent = resolveWorkspacePath(scope, next, true);
+          }
+          if (parts.length > 1 && ["mapped", "unchanged"].includes(parent.status))
+            parent = resolveWorkspacePath(scope, parts.join(path.sep), true);
+          if (["not_found", "not_directory"].includes(parent.status)) return blocked("not_found");
+          if (["ambiguous", "stale"].includes(parent.status)) return blocked(parent.status);
+          if (!["mapped", "unchanged"].includes(parent.status)) throw new Error("无法确定虚拟路径的父目录: " + parent.status);
+          const directory = fs.realpathSync(path.resolve(scope, parent.path));
+          if (!inside(scope, directory)) throw new Error("父目录超出查询范围");
+          if (!fs.statSync(directory).isDirectory()) return blocked("not_found");
+          entries = listEntries(directory);
+        } else entries = collectEntries([scope]);
+        entries = entries.filter(entry => !entry.exists || inside(scope, fs.realpathSync(entry.path)));
+      } else entries = snapshot().entries;
+      if (method === "resolve") return resolveQuery(entries, query);
+      return { ...routeExpression(entries, query, args.limit ?? 10, qualified), text };
     }
     case "list": return args.dir ? { dir: path.resolve(args.dir), entries: listEntries(args.dir) } :
       { roots, totalSignatures: snapshot().entries.length };
@@ -116,8 +160,8 @@ export function execute(method, args = {}) {
     }
     case "hosts": return { hosts: discoverHosts() };
     case "hostStatuses": return { hosts: hostStatuses({ refresh: args.refresh === true }) };
-    case "hostPreview": return previewHost(args.id);
-    case "hostInstall": return installHost(args.id, { previewId: args.previewId });
+    case "hostPreview": return previewHost(args.id, { lookupRoot: args.lookupRoot });
+    case "hostInstall": return installHost(args.id, { previewId: args.previewId, lookupRoot: args.lookupRoot });
     case "hostRemove": return removeHost(args.id);
     case "candidatePreview": return previewCandidates(args.document);
     case "candidateImport": {
