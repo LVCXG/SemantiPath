@@ -100,9 +100,7 @@ export function collectMaterial(target, { includeContentPaths = [] } = {}) {
   const stats = fs.statSync(abs);
   const isDirectory = stats.isDirectory();
   if (!isDirectory && !stats.isFile()) throw new Error("Only regular files and directories can be proposed.");
-  const current = isDirectory
-    ? listEntries(path.dirname(abs)).find(entry => entry.name === path.basename(abs))
-    : listEntries(path.dirname(abs)).find(entry => entry.name === path.basename(abs));
+  const current = listEntries(path.dirname(abs)).find(entry => entry.name === path.basename(abs));
   const material = isDirectory ? {
     path: abs, name: path.basename(abs), kind: "directory", identity: fileIdentity(abs), id: current?.id || null,
     modifiedAt: String(stats.mtimeMs),
@@ -153,6 +151,15 @@ export function proposeSignature(dir) {
   const summary = extSummary(dir);
   const base = path.basename(dir);
   return { signature: summary ? `${base} · 含 ${summary}` : base, basis: "files" };
+}
+
+/** 批量补签用的单条建议:目录复用元数据规则,文件用去扩展名的可读名称。 */
+export function proposeEntrySignature(target) {
+  const stats = fs.statSync(target);
+  if (stats.isDirectory()) return proposeSignature(target);
+  const base = path.basename(target, path.extname(target));
+  const signature = base.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  return { signature: short(signature || path.basename(target), 90), basis: "filename" };
 }
 
 export function scan(dir, { write = false } = {}) {

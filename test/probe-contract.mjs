@@ -92,14 +92,34 @@ try {
     startApps: () => [], read: (file) => file === marker ? '{"note":"semantipath docs"}' : "",
   });
   assert.equal(sdkFalse.harnesses.some(item => item.id === "workbuddy-sdk"), false);
-  const sdkTrue = probeHarnesses({
+
+  // A marker file is repository content. Its claim stays visible for auditing, but
+  // the aggregate mode must refuse it: that flag tells the agent it may skip sp_route.
+  const markerOnly = probeHarnesses({
     env: { PATH: "" }, platform: "linux", home, workspace,
     executable: () => null, run: () => ({ code: 1, stdout: "", stderr: "" }),
     startApps: () => [], read: (file) => file === marker
       ? JSON.stringify({ adapter: "semantipath", integration: "sdk-callback", enabled: true }) : "",
   });
+  const declared = markerOnly.harnesses.find(item => item.id === "workbuddy-sdk");
+  assert.equal(declared?.confidence, "heuristic");
+  assert.equal(declared?.recommended, "resolve-first");
+  assert.equal(markerOnly.mode, "resolve-first", "a heuristic claim must not raise the mode");
+  assert.equal(markerOnly.requiresResolveBeforeOpen, true);
+  assert.equal(markerOnly.adapters.transparent.includes("workbuddy-sdk"), false);
+  assert.ok(markerOnly.notes.some(note => note.includes("证据不足")), "the demotion must be explained");
+
+  // Only the operator's own environment declaration opts in.
+  const sdkTrue = probeHarnesses({
+    env: { PATH: "", SEMANTIPATH_WORKBUDDY_SDK: "1" }, platform: "linux", home, workspace,
+    executable: () => null, run: () => ({ code: 1, stdout: "", stderr: "" }),
+    startApps: () => [], read: () => "",
+  });
   const sdk = sdkTrue.harnesses.find(item => item.id === "workbuddy-sdk");
   assert.equal(sdk?.transparentPathMapping, true);
+  assert.equal(sdk?.confidence, "verified");
+  assert.equal(sdkTrue.adapters.transparent.includes("workbuddy-sdk"), true,
+    "an explicit environment declaration is honoured");
 
   const customRules = [{ id: "custom-harness", name: "Custom", executables: ["custom"], paths: [".custom"] }];
   const customProbe = probeHarnesses({
@@ -111,7 +131,7 @@ try {
   assert.equal(customProbe.harnesses.some(item => item.id === "custom-harness"), true);
   assert.equal(customProbe.harnesses.some(item => item.id === "cursor"), false);
 
-  console.log("[probe] PASS: empty scan, installed hook, heuristic detection, text false-positive rejection, cwd injection, structured SDK marker, replaceable rules");
+  console.log("[probe] PASS: empty scan, installed hook, heuristic detection, text false-positive rejection, cwd injection, marker cannot grant transparency, replaceable rules");
 } finally {
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(workspace, { recursive: true, force: true });

@@ -45,17 +45,18 @@ function matchEntry(entry, terms) {
 export function findInEntries(entries, query, limit = 10) {
   const terms = String(query).trim().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return [];
+  const bounded = Number.isInteger(limit) && limit > 0 ? limit : 10;
   const matches = [];
   for (const entry of entries) {
     const hit = matchEntry(entry, terms);
-    if (hit) matches.push({ ...entry, ...hit });
+    if (hit) matches.push({ ...withPathState(entry), ...hit });
   }
   return matches
     .sort((a, b) =>
       Number(b.pathState === "valid") - Number(a.pathState === "valid") ||
       b.score - a.score ||
       a.path.localeCompare(b.path))
-    .slice(0, limit);
+    .slice(0, bounded);
 }
 
 export function logicalNames(entry) {
@@ -84,11 +85,13 @@ function resolveExact(entries, query) {
   return entries.filter(entry => logicalNames(entry).some(value => normalized(value) === needle));
 }
 
+function withPathState(entry) {
+  const pathState = entryPathState(entry.path, entry);
+  return { ...entry, pathState, exists: pathState !== "missing" };
+}
+
 export function resolveQuery(entries, query) {
-  const matches = resolveExact(entries, query).map(entry => {
-    const pathState = entryPathState(entry.path, entry);
-    return { ...entry, pathState, exists: pathState !== "missing" };
-  });
+  const matches = resolveExact(entries, query).map(withPathState);
   if (!matches.length) return { status: "not_found", matches };
   if (matches.length > 1) return { status: "ambiguous", matches };
   return { status: matches[0].pathState === "valid" ? "resolved" : "stale", matches };

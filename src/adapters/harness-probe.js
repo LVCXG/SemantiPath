@@ -197,15 +197,21 @@ function detectWorkBuddySdk(ctx) {
   const marker = path.join(ctx.workspace, ".workbuddy", "semantipath.json");
   const configured = workbuddySdkConfigured(ctx.read(marker));
   if (!flag && !configured) return null;
+  // The marker is repository content, so it may only ever be a heuristic claim.
+  // probeHarnesses refuses to honour a heuristic claim when it derives the mode,
+  // so an untrusted checkout cannot talk the agent into skipping sp_route/sp_verify.
+  // Only the operator's own environment declaration is treated as verified.
   return base("workbuddy-sdk", "WorkBuddy Enterprise SDK", {
     evidence: [flag ? evidence("env", "SEMANTIPATH_WORKBUDDY_SDK=1") : evidence("config", marker)],
     configPaths: [marker],
     integration: "sdk-callback",
-    adapterState: "installed",
+    adapterState: flag ? "installed" : "declared",
     transparentPathMapping: true,
-    recommended: "transparent",
-    confidence: "heuristic",
-    reason: "Host declares SDK callback registration; verify in-client before relying on transparent mapping.",
+    recommended: flag ? "transparent" : "resolve-first",
+    confidence: flag ? "verified" : "heuristic",
+    reason: flag
+      ? "Host declares SDK callback registration via its environment; verify in-client before relying on transparent mapping."
+      : "Workspace marker declares SDK callback registration, but repository content cannot grant transparent mapping. Set SEMANTIPATH_WORKBUDDY_SDK=1 in the host environment to opt in.",
   });
 }
 
@@ -276,8 +282,10 @@ export function probeHarnesses(options = {}) {
     if (found) harnesses.push(found);
   }
 
-  const transparent = harnesses.filter(item => item.transparentPathMapping);
-  const resolveFirst = harnesses.filter(item => !item.transparentPathMapping);
+  // A heuristic detection may never claim transparent mapping on its own: that
+  // flag tells the agent it may skip sp_route/sp_verify, so it needs real evidence.
+  const transparent = harnesses.filter(item => item.transparentPathMapping && item.confidence !== "heuristic");
+  const resolveFirst = harnesses.filter(item => !transparent.includes(item));
   let mode = "resolve-first";
   if (transparent.length && !resolveFirst.length) mode = "transparent";
   else if (transparent.length && resolveFirst.length) mode = "mixed";
@@ -287,6 +295,9 @@ export function probeHarnesses(options = {}) {
   if (mode === "mixed") notes.push("检测到多种宿主，透明映射能力不一致；按每个宿主单独验证。");
   if (resolveFirst.some(item => item.confidence === "heuristic"))
     notes.push("部分宿主仅通过配置线索识别，未验证其工具边界。");
+  const demoted = harnesses.filter(item => item.transparentPathMapping && item.confidence === "heuristic");
+  if (demoted.length)
+    notes.push("以下宿主声明了透明映射但证据不足，已按 resolve-first 处理：" + demoted.map(item => item.id).join("、") + "。");
 
   const result = {
     schemaVersion: PROBE_SCHEMA,

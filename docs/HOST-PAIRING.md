@@ -70,6 +70,10 @@ On November 26, 2026, the installed 0.7.1 app again paired the same Codex versio
 
 Local installer QA used a separate installer identity and data directory. It verified bundled runtimes, an upgrade from a 0.7.2 build to 0.8.0, and display restoration before uninstall. Clean VM setup and a direct upgrade from 0.5.x remain pending. See [the installer acceptance record](installer-acceptance.json).
 
+On December 3, 2026, the 0.8.1 installer passed local checks for bundled runtimes, reinstall over the same version, signature ID preservation, and display restoration before reinstall and removal. See [the 0.8.1 installer acceptance record](installer-acceptance-0.8.1.json).
+
+On December 4, 2026, the 0.8.3 installer repeated the same local checks and passed. 0.8.3 changes no pairing behaviour; it only narrows automatic pairing to verified WorkBuddy builds and reports an unverified version as a manual path instead of a dead end. Clean VM setup and a direct upgrade from 0.5.x remain pending. See [the 0.8.3 installer acceptance record](installer-acceptance-0.8.3.json).
+
 Official references:
 
 - [Codex MCP configuration](https://developers.openai.com/codex/mcp)

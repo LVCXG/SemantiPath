@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export const ALIAS_FILE = ".alias.json";
 
@@ -54,6 +54,15 @@ export function writeJsonFile(file, data) {
     if (fd !== undefined) fs.closeSync(fd);
     if (fs.existsSync(temp)) fs.unlinkSync(temp);
   }
+}
+
+/**
+ * Content hash of a shared JSON file, used for optimistic concurrency.
+ * A timestamp alone can miss two writes inside the same clock tick, so the bytes decide.
+ */
+export function fileStamp(file) {
+  try { return createHash("sha256").update(fs.readFileSync(file)).digest("hex"); }
+  catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
 
 const hiddenOnce = new Set();

@@ -47,6 +47,8 @@ export function absolutize(params) {
   const next = { ...params };
   for (const key of ["dir", "path"]) if (typeof next[key] === "string" && next[key]) next[key] = path.resolve(next[key]);
   if (Array.isArray(next.roots)) next.roots = next.roots.map(root => typeof root === "string" ? path.resolve(root) : root);
+  for (const key of ["dirs", "paths"]) if (Array.isArray(next[key]))
+    next[key] = next[key].map(item => typeof item === "string" ? path.resolve(item) : item);
   if (next.proof && typeof next.proof === "object" && typeof next.proof.path === "string" && next.proof.path)
     next.proof = { ...next.proof, path: path.resolve(next.proof.path) };
   return next;

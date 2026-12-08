@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileIdentity, identityKey, identityMatches } from "./identity.js";
 import { randomUUID } from "node:crypto";
-import { ALIAS_FILE, SKIP_DIRS, clearHiddenOnWindows, hideOnWindows, nowIso, readJsonFile, writeJsonFile } from "./util.js";
+import { ALIAS_FILE, SKIP_DIRS, clearHiddenOnWindows, fileStamp, hideOnWindows, nowIso, readJsonFile, writeJsonFile } from "./util.js";
 
 export function configDir() {
   return process.env.SEMANTIPATH_HOME || path.join(os.homedir(), ".semantipath");
@@ -34,17 +34,28 @@ export function addRoot(dir) {
   return { abs, exists };
 }
 
+/** Content stamp captured on read, so a stale read-modify-write cannot lose entries. */
+const STAMP = Symbol("aliasStamp");
+
 export function readAliasFile(dir) {
-  const data = readJsonFile(path.join(dir, ALIAS_FILE));
-  if (!data) return { version: 0, entries: {} };
+  const file = path.join(dir, ALIAS_FILE);
+  const data = readJsonFile(file);
+  if (!data) return Object.assign({ version: 0, entries: {} }, { [STAMP]: null });
   if (!data.entries || typeof data.entries !== "object" || Array.isArray(data.entries) || data.version !== 0)
-    throw new Error("签名清单格式或版本无效: " + path.join(dir, ALIAS_FILE));
-  return data;
+    throw new Error("签名清单格式或版本无效: " + file);
+  return Object.defineProperty(data, STAMP, { value: fileStamp(file), enumerable: false, configurable: true });
 }
 
-export function writeAliasFile(dir, data) {
+/**
+ * Write back a manifest read by readAliasFile. If another process changed the file
+ * in between, refuse instead of silently dropping its entries. Rollback paths pass
+ * force because they intentionally restore an older snapshot.
+ */
+export function writeAliasFile(dir, data, { force = false } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, ALIAS_FILE);
+  if (!force && data && STAMP in data && data[STAMP] !== fileStamp(file))
+    throw new Error("签名清单已被其他程序修改，请重新读取后再试: " + file);
   try {
     writeJsonFile(file, data);
   } catch (error) {
@@ -72,6 +83,14 @@ function isValidEntryName(name) {
   if (/[\\/\u0000-\u001f]/.test(text)) return false;
   if (RESERVED_DEVICE_NAMES.has(text.split(".")[0].toUpperCase())) return false;
   return true;
+}
+
+export function readEntry(dir, name) {
+  if (!isValidEntryName(name)) return null;
+  const abs = path.resolve(dir);
+  const { entries } = readAliasFile(abs);
+  if (!Object.hasOwn(entries, name)) return null;
+  return { ...entries[name], name, dir: abs, path: path.join(abs, name) };
 }
 
 export function listEntries(dir) {
@@ -107,21 +126,28 @@ function migrationBackup(dir, data) {
 }
 
 export function setEntry(dir, name, entry) {
-  if (!isValidEntryName(name)) throw new Error("非法签名条目名称");
-  const abs = path.join(path.resolve(dir), name);
+  setEntries(dir, [{ name, entry }]);
+  return path.join(path.resolve(dir), name);
+}
+
+export function setEntries(dir, changes) {
   const data = readAliasFile(dir);
+  const entries = Object.assign(Object.create(null), data.entries);
+  for (const { name, entry, expectedIdentity } of changes) {
+    if (!isValidEntryName(name)) throw new Error("非法签名条目名称");
+    const previous = Object.hasOwn(entries, name) ? entries[name] ?? {} : {};
+    const target = path.join(path.resolve(dir), name);
+    const identity = fileIdentity(target);
+    if (!identity) throw new Error("签名目标不存在或无法读取: " + name);
+    if (expectedIdentity && (Object.hasOwn(entries, name) || !identityMatches(expectedIdentity, identity)))
+      throw new Error("项目已变化或已有签名，请重新预览: " + name);
+    entries[name] = { ...previous, ...entry, id: previous.id || randomUUID(), updatedAt: nowIso(),
+      identity, kind: fs.statSync(target).isDirectory() ? "directory" : "file" };
+  }
   migrationBackup(dir, data);
-  data.version = data.version ?? 0;
-  data.entries = data.entries || {};
-  const previous = data.entries[name] || {};
-  const next = { ...previous, ...entry, id: previous.id || randomUUID(), updatedAt: nowIso() };
-  const identity = fileIdentity(abs);
-  if (!identity) throw new Error("签名目标不存在或无法读取: " + abs);
-  next.identity = identity;
-  next.kind = fs.statSync(abs).isDirectory() ? "directory" : "file";
-  data.entries[name] = next;
+  data.entries = entries;
   writeAliasFile(dir, data);
-  return abs;
+  return entries;
 }
 
 /**
@@ -146,6 +172,7 @@ export function recordIdentity(dir, name) {
 
 export function collectAliasDirs(roots) {
   const found = [];
+  const broken = [];
   const visited = new Set();
   for (const root of roots) {
     const stack = [{ dir: path.resolve(root), depth: 0 }];
@@ -161,7 +188,10 @@ export function collectAliasDirs(roots) {
         continue;
       }
       if (items.some((item) => item.isFile() && item.name === ALIAS_FILE)) {
-        found.push({ dir, entries: listEntries(dir) });
+        // One unreadable manifest must not take down every other root: skip it
+        // and expose the failure so doctor can report it.
+        try { found.push({ dir, entries: listEntries(dir) }); }
+        catch (error) { broken.push({ dir, message: error.message }); }
       }
       if (depth >= 8) continue;
       for (const item of items) {
@@ -170,7 +200,7 @@ export function collectAliasDirs(roots) {
       }
     }
   }
-  return found;
+  return Object.defineProperty(found, "broken", { value: broken, enumerable: false });
 }
 
 export function collectEntries(roots) {

@@ -18,6 +18,7 @@ internal sealed partial class MainWindow : Form
     private readonly Label editorState = new() { Dock = DockStyle.Fill, AutoSize = true };
     private readonly TextBox label = new() { Dock = DockStyle.Fill, MaxLength = 120, AccessibleName = "Virtual name" };
     private readonly TextBox description = new() { Dock = DockStyle.Fill, MaxLength = 500, Multiline = true, AccessibleName = "Purpose" };
+    private readonly TextBox purposeNote = new() { Dock = DockStyle.Fill, MaxLength = 200, AccessibleName = "Purpose note" };
     private readonly TextBox aliases = new() { Dock = DockStyle.Fill, AccessibleName = "Search aliases" };
     private readonly TextBox realPath = new() { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, Height = 65 };
     private readonly Label status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
@@ -57,7 +58,7 @@ internal sealed partial class MainWindow : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "SemantiPath";
+        Text = $"SemantiPath {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}";
         Size = new Size(1240, 784); MinimumSize = new Size(960, 640);
         StartPosition = FormStartPosition.CenterScreen; Font = new Font("Microsoft YaHei UI", 9.5f);
         BackColor = WorkCanvas; ForeColor = WorkInk; AllowDrop = true; KeyPreview = true; DoubleBuffered = true;
@@ -205,6 +206,7 @@ internal sealed partial class MainWindow : Form
             navigating = false;
             UpdateNavigationButtons();
             SetEditorEnabled(selectedPath != null);
+            UpdateBatchButtons();
         }
     }
 
@@ -312,6 +314,9 @@ internal sealed partial class MainWindow : Form
         AddRow(panel, InputFrame(label, 41), 14);
         AddRow(panel, Field("用途说明", "Purpose"), 5);
         AddRow(panel, InputFrame(description, 55), 14);
+        purposeNote.PlaceholderText = T("给 AI 的操作提示（可选，纯说明，不具强制力）", "Hint for the agent (optional, descriptive only)");
+        AddRow(panel, Field("AI 提示", "Agent hint"), 5);
+        AddRow(panel, InputFrame(purposeNote, 40), 14);
         AddRow(panel, Field("搜索别名", "Search aliases"), 5);
         AddRow(panel, InputFrame(aliases, 40), 18);
         hints.SetToolTip(aliases, T("使用逗号分隔多个别名", "Separate multiple aliases with commas"));
@@ -494,6 +499,11 @@ internal sealed partial class MainWindow : Form
             {
                 ClearEditor();
             }
+            if (changed)
+            {
+                selectedPaths.Clear();
+                batchMode = false;
+            }
             if (changed || pendingPath != null && visit)
             {
                 page = filter = 0;
@@ -560,17 +570,11 @@ internal sealed partial class MainWindow : Form
     private string FolderName(string path) => SamePath(path, desktopDirectory) ? T("桌面", "Desktop") :
         Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
 
-    private string DisplayTitle(JsonElement entry)
-    {
-        string signature = ReadString(entry, "signature") ?? "";
-        if (PreviewLanguage is not { } lang || !entry.TryGetProperty("titles", out var titles) ||
-            titles.ValueKind != JsonValueKind.Object) return signature;
-        return ReadString(titles, lang) ?? signature;
-    }
+    private string DisplayTitle(JsonElement entry) => DisplayManager.SavedLabel(entry, PreviewLanguage);
 
     private string EntryState(JsonElement entry)
     {
-        if (ReadString(entry, "signature") == null) return T("未签名", "Unsigned");
+        if (!HasSignatureRecord(entry)) return T("未签名", "Unsigned");
         if (ReadString(entry, "pathState") != "valid") return T("待确认", "Needs attention");
         string path = EntryPath(entry);
         if (displayStates.TryGetValue(path, out var state))
@@ -582,8 +586,12 @@ internal sealed partial class MainWindow : Form
                 case "stale": return T("待确认", "Needs attention");
                 case "unsupported": return T("已签名 · 仅检索", "Signed · search only");
             }
-        return ShellNativeSupported(path) ? T("已保存 · 待同步", "Saved · not synced") : T("已签名 · 仅检索", "Signed · search only");
+        return CanApply(entry) ? T("已保存 · 待同步", "Saved · not synced") : T("已签名 · 仅检索", "Signed · search only");
     }
+
+    private static bool HasSignatureRecord(JsonElement entry) =>
+        entry.TryGetProperty("signed", out var signed) ? signed.ValueKind == JsonValueKind.True :
+            ReadString(entry, "id") != null || DisplayManager.SavedLabel(entry, null).Length > 0;
 
     private static bool ShellNativeSupported(string target) { try { return DisplayManager.Supported(target); } catch { return false; } }
 
@@ -601,7 +609,7 @@ internal sealed partial class MainWindow : Form
         selectedPath = null;
         currentTitles = [];
         editing = false;
-        foreach (var input in new[] { label, description, aliases, realPath }) input.Clear();
+        foreach (var input in new[] { label, description, purposeNote, aliases, realPath }) input.Clear();
         editorTitle.Text = T("虚拟签名", "Signature");
         editorView.Hide();
         workbench.Show();
@@ -640,6 +648,7 @@ internal sealed partial class MainWindow : Form
             previousEditLanguage = "zh";
         label.Text = currentTitles.GetValueOrDefault(previousEditLanguage, "");
         description.Text = ReadString(entry, "signature") ?? "";
+        purposeNote.Text = ReadString(entry, "purpose") ?? "";
         aliases.Text = entry.TryGetProperty("aliases", out var names) && names.ValueKind == JsonValueKind.Array ?
             string.Join(", ", names.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString())) : "";
         realPath.Text = selectedPath;
@@ -682,10 +691,13 @@ internal sealed partial class MainWindow : Form
             return;
         }
         string path = selectedPath;
+        string? agentHint = purposeNote.Text.Trim();
+        if (agentHint.Length > 200) agentHint = agentHint[..200];
         string[] searchAliases = aliases.Text.Split([',', '，'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var titles = new Dictionary<string, string>(currentTitles);
         await Run(T("正在保存签名…", "Saving signature…"),
-            () => controller.Call("sign", new { path, signature, aliases = searchAliases, titles, source = "user" }),
+            () => controller.Call("sign", new { path, signature, aliases = searchAliases, titles, source = "user",
+                purpose = string.IsNullOrEmpty(agentHint) ? null : agentHint }),
             result =>
             {
                 var saved = result.GetProperty("entry");
@@ -819,7 +831,8 @@ internal sealed partial class MainWindow : Form
     }
 
     private static bool CanApply(JsonElement entry) => entry.ValueKind == JsonValueKind.Object &&
-        ReadString(entry, "id") != null && ReadString(entry, "pathState") == "valid" && ShellNativeSupported(EntryPath(entry));
+        ReadString(entry, "id") != null && ReadString(entry, "pathState") == "valid" &&
+        DisplayManager.SavedLabel(entry, null).Length > 0 && ShellNativeSupported(EntryPath(entry));
     private Task ApplySelectedItem()
     {
         var entry = FindEditableEntry(selectedPath);
@@ -844,6 +857,7 @@ internal sealed partial class MainWindow : Form
         viewGeneration++;
         UpdateNavigationButtons();
         SetEditorEnabled(selectedPath != null);
+        UpdateBatchButtons();
         Report(message);
         UseWaitCursor = true;
         try
@@ -869,9 +883,10 @@ internal sealed partial class MainWindow : Form
             }
             FindProblems(json);
             bool failed = details.Count > 0;
-            Report(failed ? string.Join("；", details.Distinct()) :
+            string text = failed ? string.Join("；", details.Distinct()) :
                 savedOnly ? T("签名已保存，Windows 显示未更改。", "Signature saved. Windows display did not change.") :
-                completion ?? T("操作已完成。", "Completed."), failed);
+                completion ?? T("操作已完成。", "Completed.");
+            Report(text, failed);
             AppPaths.Log(failed ? "operation issues: " + string.Join("; ", details.Distinct().Take(10)) : "operation completed");
             if (reload) await Reload();
         }
@@ -883,6 +898,7 @@ internal sealed partial class MainWindow : Form
             {
                 UpdateNavigationButtons();
                 SetEditorEnabled(selectedPath != null);
+                UpdateBatchButtons();
                 UseWaitCursor = false;
             }
         }

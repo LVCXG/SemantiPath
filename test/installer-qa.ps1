@@ -1,4 +1,4 @@
-param([string]$PreviousBuildRoot)
+param([string]$PreviousBuildRoot, [string]$ReportPath)
 
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
@@ -39,6 +39,7 @@ function Assert-DisplayRestored {
 }
 $taskBefore=Read-ProductionRegistry
 $taskVersion=(Get-Content -LiteralPath (Join-Path $taskRoot 'package.json') -Raw | ConvertFrom-Json).version
+if (-not $ReportPath) { $ReportPath = Join-Path $taskRoot 'docs\installer-acceptance.json' }
 $taskSetup=Join-Path $taskQa ('SemantiPath-' + $taskVersion + '-QA-setup.exe')
 $taskCompiler=Join-Path $taskRoot '.artifacts\tools\inno\ISCC.exe'
 & $taskCompiler /Q /DQaInstall ('/DAppSource='+ (Join-Path $taskRoot '.artifacts\app')) ('/DOutputDir='+$taskQa) (Join-Path $taskRoot 'installer\SemantiPath.iss')
@@ -80,7 +81,7 @@ try {
   if((Read-ProductionRegistry) -cne $taskBefore){throw 'Production app registry values changed.'}
   $taskPassed=$true
   [ordered]@{testedAt=[DateTimeOffset]::UtcNow.ToString('O');passed=$true;fromVersion=$taskInitialVersion;toVersion=$taskVersion;bundledRuntime=$true;upgradeRestored=$true;upgradePreservedId=$true;uninstallRestored=$true;fileContentPreserved=$true;productionRegistryPreserved=$true;cleanVmTested=$false} |
-    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskRoot 'docs\installer-acceptance.json') -Encoding utf8
+    ConvertTo-Json | Set-Content -LiteralPath $ReportPath -Encoding utf8
   Write-Output '[installer] PASS'
 } finally {
   if(-not $taskPassed) {

@@ -19,6 +19,7 @@ export function context(dir) {
     realPath: entry.path,
     displayNames: entry.titles || {},
     signature: entry.signature || "",
+    ...(entry.purpose ? { purpose: entry.purpose } : {}),
     aliases: entry.aliases || [],
     pathState: entry.pathState,
   }));

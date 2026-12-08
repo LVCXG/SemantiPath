@@ -4,11 +4,11 @@ import { fileIdentity, identityMatches } from "./identity.js";
 import { collectMaterial } from "./scan.js";
 import { readAliasFile, setEntry, writeAliasFile } from "./store.js";
 import { ALIAS_FILE } from "./util.js";
-import { displayText, isLanguageTag, normalizeLanguageTag, searchKey } from "./text.js";
+import { displayText, isLanguageTag, normalizeLanguageTag, searchKey, CONTROL_CHARS } from "./text.js";
 
 const normalize = searchKey;
 const plain = value => value && typeof value === "object" && !Array.isArray(value);
-const line = value => typeof value === "string" && value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
+const line = value => typeof value === "string" && value.trim() && !CONTROL_CHARS.test(value);
 const reserved = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const name = value => line(value) && value === value.trim() && value !== "." && value !== ".." &&
   !/[<>:"/\\|?*]/.test(value) && !/[. ]$/.test(value) && !reserved.test(value);
@@ -42,7 +42,7 @@ function validate(candidate, index) {
         !candidate.contentPaths.every(value => line(value) && path.isAbsolute(value))))
       throw new Error("contentPaths 必须是完整路径数组。");
     if (candidate.expectedId !== undefined && !line(candidate.expectedId)) throw new Error("expectedId 必须是非空字符串。");
-    if (candidate.signature !== undefined && !line(candidate.signature)) throw new Error("用途说明必须是非空单行文本。");
+    if (candidate.signature !== undefined && !line(candidate.signature)) throw new Error("签名必须是非空单行文本。");
     if (candidate.titles !== undefined && (!plain(candidate.titles) || Object.entries(candidate.titles).some(([language, title]) =>
         !isLanguageTag(language) || !name(title))))
       throw new Error("多语言名称必须是语言代码到合法单层名称的映射。");
@@ -57,7 +57,7 @@ function validate(candidate, index) {
     item.titles = candidate.titles ?? previous.titles ?? {};
     item.aliases = candidate.aliases ?? previous.aliases ?? [];
     if (!item.signature && !Object.keys(item.titles).length && !item.aliases.length)
-      throw new Error("候选至少需要用途说明、多语言名称或别名。");
+      throw new Error("候选至少需要签名、多语言名称或别名。");
     const actual = fileIdentity(item.path);
     if (!actual || !identityMatches(expected, actual) || candidate.expectedId !== undefined && previous.id !== candidate.expectedId) {
       item.status = "stale";
@@ -154,7 +154,8 @@ export function importCandidates(document, selectedKeys, options = {}) {
     for (const snapshot of snapshots.values()) {
       const file = path.join(snapshot.directory, ALIAS_FILE);
       try {
-        if (snapshot.data) writeAliasFile(snapshot.directory, snapshot.data);
+        // Rollback deliberately restores an older snapshot over newer content.
+        if (snapshot.data) writeAliasFile(snapshot.directory, snapshot.data, { force: true });
         else if (fs.existsSync(file)) fs.unlinkSync(file);
       } catch (rollbackError) { rollbackErrors.push(snapshot.directory + "：" + rollbackError.message); }
     }

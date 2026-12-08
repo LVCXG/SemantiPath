@@ -199,9 +199,16 @@ internal sealed class DisplayManager
     private static bool LabelMatches(string actual, string label, string extension, bool folder) =>
         actual == label || !folder && actual == label + extension;
 
-    private static string SavedLabel(JsonElement entry, string? language) =>
-        language != null && entry.TryGetProperty("titles", out var titles) && titles.TryGetProperty(language, out var title) &&
-        !string.IsNullOrWhiteSpace(title.GetString()) ? title.GetString()! : entry.GetProperty("signature").GetString() ?? "";
+    internal static string SavedLabel(JsonElement entry, string? language)
+    {
+        bool hasTitles = entry.TryGetProperty("titles", out var titles) && titles.ValueKind == JsonValueKind.Object;
+        if (language != null && hasTitles && titles.TryGetProperty(language, out var title) &&
+            title.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(title.GetString())) return title.GetString()!;
+        if (entry.TryGetProperty("signature", out var signature) && signature.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(signature.GetString())) return signature.GetString()!;
+        return hasTitles ? titles.EnumerateObject().Where(item => item.Value.ValueKind == JsonValueKind.String)
+            .Select(item => item.Value.GetString()).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? "" : "";
+    }
 
     internal static bool MatchesSavedLabel(JsonElement entry, string? language, string shown)
     {
@@ -342,7 +349,7 @@ internal sealed class DisplayManager
                     File.SetAttributes(host.Directory, (File.GetAttributes(host.Directory) & ~owned) | (host.Attributes & owned));
                     journal.Hosts.Remove(record.Host);
                 }
-                ShellNative.Notify(record.Path);
+                ShellNative.Notify(target);
                 continue;
             }
             record.Path = target;

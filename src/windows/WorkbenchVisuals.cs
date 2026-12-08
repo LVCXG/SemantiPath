@@ -83,7 +83,7 @@ internal sealed class SignatureTile : Button
     private readonly string original, kind, state;
     private readonly Color stateColor;
     private readonly bool synced;
-    private bool hover;
+    private bool hover, selected, selectable;
 
     internal SignatureTile(string title, string original, string kind, string state, Color stateColor, bool synced)
     {
@@ -101,13 +101,29 @@ internal sealed class SignatureTile : Button
         DoubleBuffered = true;
     }
 
+    [System.ComponentModel.Browsable(false)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool Selectable
+    {
+        get => selectable;
+        set { if (selectable == value) return; selectable = value; if (!value) selected = false; Invalidate(); }
+    }
+
+    [System.ComponentModel.Browsable(false)]
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool Selected
+    {
+        get => selected;
+        set { if (selected == value) return; selected = value; Invalidate(); }
+    }
+
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         int Px(int n) => LogicalToDeviceUnits(n);
-        bool highlighted = hover || Focused;
+        bool highlighted = hover || Focused || selected;
         var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
         using var background = new SolidBrush(synced ? Color.FromArgb(34, 58, 62) :
             highlighted ? Color.FromArgb(47, 40, 52) : Color.FromArgb(35, 44, 54));
@@ -124,20 +140,35 @@ internal sealed class SignatureTile : Button
             using var accent = new SolidBrush(synced ? WorkbenchPalette.WorkMint : line);
             e.Graphics.FillRectangle(accent, 0, 0, Px(3), Height);
         }
-        var badge = new Rectangle(Px(13), Px(15), Px(43), Px(43));
-        using var badgeFill = new SolidBrush(highlighted ? Color.FromArgb(66, 46, 55) : Color.FromArgb(36, 55, 64));
-        e.Graphics.FillRectangle(badgeFill, badge);
-        e.Graphics.DrawRectangle(border, badge);
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
         using var mono = new Font("Consolas", 8.5f);
-        TextRenderer.DrawText(e.Graphics, kind, mono, badge, highlighted ? WorkbenchPalette.WorkCoral : WorkbenchPalette.WorkMint,
-            flags | TextFormatFlags.HorizontalCenter);
+        if (!selectable)
+        {
+            var badge = new Rectangle(Px(13), Px(15), Px(43), Px(43));
+            using var badgeFill = new SolidBrush(highlighted ? Color.FromArgb(66, 46, 55) : Color.FromArgb(36, 55, 64));
+            e.Graphics.FillRectangle(badgeFill, badge);
+            e.Graphics.DrawRectangle(border, badge);
+            TextRenderer.DrawText(e.Graphics, kind, mono, badge, highlighted ? WorkbenchPalette.WorkCoral : WorkbenchPalette.WorkMint,
+                flags | TextFormatFlags.HorizontalCenter);
+        }
         using var titleFont = new Font(Font.FontFamily, 13, FontStyle.Bold);
         int left = Px(69), w = Math.Max(1, Width - left - Px(25));
         TextRenderer.DrawText(e.Graphics, Text, titleFont, new Rectangle(left, Px(8), w, Px(26)), WorkbenchPalette.WorkInk, flags);
         TextRenderer.DrawText(e.Graphics, original, mono, new Rectangle(left, Px(34), w, Px(20)), WorkbenchPalette.WorkMuted, flags);
         TextRenderer.DrawText(e.Graphics, state, Font, new Rectangle(left, Px(63), w, Px(24)), stateColor, flags);
-        TextRenderer.DrawText(e.Graphics, "›", Font, new Rectangle(Width - Px(22), 0, Px(15), Height), WorkbenchPalette.WorkMuted, flags);
+        if (selectable)
+        {
+            var check = new Rectangle(Px(22), Px(24), Px(24), Px(24));
+            using var checkFill = new SolidBrush(selected ? WorkbenchPalette.WorkCoral : WorkbenchPalette.WorkShade);
+            e.Graphics.FillRectangle(checkFill, check);
+            e.Graphics.DrawRectangle(border, check);
+            if (selected)
+            {
+                using var mark = new Pen(WorkbenchPalette.WorkShade, Px(2)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                e.Graphics.DrawLines(mark, [new Point(Px(28), Px(36)), new Point(Px(32), Px(40)), new Point(Px(40), Px(32))]);
+            }
+        }
+        else TextRenderer.DrawText(e.Graphics, "›", Font, new Rectangle(Width - Px(22), 0, Px(15), Height), WorkbenchPalette.WorkMuted, flags);
     }
 }
 

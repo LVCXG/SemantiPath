@@ -31,6 +31,9 @@ export function virtualPathPart(value) {
  */
 export function routeExpression(entries, expression, limit = 10, qualified = false) {
   const text = displayText(expression);
+  // Defensive: a non-positive limit would slice the matches away and report a
+  // unique hit as not_found. Callers validate; this keeps direct use honest too.
+  const bounded = Number.isInteger(limit) && limit > 0 ? limit : 10;
   const needle = searchKey(text);
   if (!needle) return { schemaVersion: ROUTE_SCHEMA, status: "not_found", text, matches: [], proof: null };
 
@@ -64,7 +67,7 @@ export function routeExpression(entries, expression, limit = 10, qualified = fal
     mentionHits.size ? [...mentionHits.values()] : [...termHits.values()];
   const matches = chosen
     .sort((a, b) => b.key.length - a.key.length || a.entry.path.localeCompare(b.entry.path))
-    .slice(0, limit)
+    .slice(0, bounded)
     .map(item => {
       const pathState = entryPathState(item.entry.path, item.entry);
       return {
@@ -90,6 +93,7 @@ export function routeExpression(entries, expression, limit = 10, qualified = fal
         matchedName: match.matchedName,
         identity: match.identity || null,
         pathState: "valid",
+        ...(match.purpose ? { purpose: match.purpose } : {}),
         checkedAt: new Date().toISOString(),
       };
     }

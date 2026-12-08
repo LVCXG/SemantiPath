@@ -11,6 +11,9 @@ import { readJsonFile } from "../core/util.js";
 const LINK_NAME = "semantipath";
 const WORKBUDDY = "workbuddy-desktop";
 const COMMAND_TIMEOUT = 5000;
+// WorkBuddy builds whose default user config layout was verified end to end.
+// Add a version only after pairing, restarting and a real tool call succeeded.
+const WORKBUDDY_VERIFIED_VERSIONS = ["5.11.3"];
 
 function executable(name, env) {
   const suffixes = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
@@ -201,13 +204,20 @@ export function discoverHosts(options = {}) {
   if ((!options.only || options.only === WORKBUDDY) && (options.detectWorkBuddy?.() ?? apps.includes("WorkBuddy.WorkBuddy"))) {
     const version = workBuddyVersion(env, runCommand);
     const profile = path.join(home, ".workbuddy");
-    const supported = version === "5.11.3" && !env.WORKBUDDY_CONFIG_DIR && !env.CODEBUDDY_CONFIG_DIR &&
-      !env.WORKBUDDY_INSTANCE_NUMBER && fs.lstatSync(profile, { throwIfNoEntry: false })?.isDirectory();
+    const defaultProfile = !env.WORKBUDDY_CONFIG_DIR && !env.CODEBUDDY_CONFIG_DIR &&
+      !env.WORKBUDDY_INSTANCE_NUMBER && Boolean(fs.lstatSync(profile, { throwIfNoEntry: false })?.isDirectory());
+    // Only versions whose default user config layout was verified may be paired
+    // automatically. A newer build is reported as unverified rather than blocked,
+    // so the user can still pair manually instead of seeing a dead end.
+    const verifiedVersion = WORKBUDDY_VERIFIED_VERSIONS.includes(version);
+    const supported = verifiedVersion && defaultProfile;
+    const reason = supported ? "仅查询选定签名库。配置保存后，请在 WorkBuddy 刷新连接器并按提示批准。"
+      : !defaultProfile ? "检测到自定义配置目录或实例号，自动配对仅适用于默认用户配置。请按文档手动接入。"
+      : version ? `WorkBuddy ${version} 尚未核对，自动配对只覆盖 ${WORKBUDDY_VERIFIED_VERSIONS.join(" / ")}。请手动接入并确认工具可用性。`
+      : "无法读取 WorkBuddy 版本。请手动接入并确认工具可用性。";
     hosts.push({ id: WORKBUDDY, name: "WorkBuddy", detected: true, version, configurable: Boolean(supported),
       ...(supported ? { configPath: path.join(profile, "mcp.json") } : {}),
-      integration: supported ? "mcp" : "manual-mcp", mode: supported ? "tool-call" : "manual",
-      reason: supported ? "仅查询选定签名库。配置保存后，请在 WorkBuddy 刷新连接器并按提示批准。"
-        : "自动配对仅支持已核对的 WorkBuddy 5.11.3 默认用户配置。" });
+      integration: supported ? "mcp" : "manual-mcp", mode: supported ? "tool-call" : "manual", reason });
   }
   if ((!options.only || options.only === "vscode") && apps.includes("Microsoft.VisualStudioCode")) {
     const configPath = env.APPDATA && path.isAbsolute(env.APPDATA) && !env.VSCODE_PORTABLE

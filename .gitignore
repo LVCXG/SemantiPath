@@ -16,6 +16,7 @@ scripts/.layout-state.json
 
 # Test scratch
 demo/sandbox/
+generated-images/
 # Hardcodes a local desktop path; regenerate with test/type-coverage.mjs
 docs/type-coverage.json
 

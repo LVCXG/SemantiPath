@@ -170,13 +170,188 @@ try {
   const ranked = execute("find", { query: "zzz排序测试" }).matches;
   assert.equal(ranked[0].pathState, "valid", "valid hits must outrank stale exact matches");
   assert.equal(ranked.find(item => item.path.endsWith("stale.txt"))?.pathState, "missing");
+  const bulkRoot = path.join(root, "bulk");
+  fs.mkdirSync(bulkRoot);
+  fs.writeFileSync(path.join(bulkRoot, "approval-workflow.ts"), "code");
+  fs.mkdirSync(path.join(bulkRoot, "payment_module"));
+  fs.writeFileSync(path.join(bulkRoot, "already.txt"), "keep");
+  fs.writeFileSync(path.join(bulkRoot, "desktop.ini"), "[.ShellClassInfo]");
+  fs.writeFileSync(path.join(bulkRoot, ".hidden"), "hidden");
+  setEntry(bulkRoot, "already.txt", { signature: "已有签名" });
+  execute("init", { dir: bulkRoot });
+  const bulkPreview = execute("bulkSign", { dir: bulkRoot });
+  assert.equal(bulkPreview.write, false);
+  assert.equal(bulkPreview.total, 2, "preview skips signed, hidden and system files");
+  assert.equal(bulkPreview.signed, 2);
+  assert.equal(bulkPreview.status, "ok");
+  assert.equal(bulkPreview.items.find(item => item.name === "approval-workflow.ts").signature, "approval workflow");
+  assert.equal(bulkPreview.items.find(item => item.name === "approval-workflow.ts").basis, "filename");
+  assert.equal(readAliasFile(bulkRoot).entries["approval-workflow.ts"], undefined, "preview must not write");
+  const bulkApplied = execute("bulkSign", { dir: bulkRoot, write: true });
+  assert.equal(bulkApplied.signed, 2);
+  assert.equal(bulkApplied.status, "ok");
+  assert.equal(readAliasFile(bulkRoot).entries["already.txt"].signature, "已有签名", "existing signature is preserved");
+  assert.equal(readAliasFile(bulkRoot).entries["payment_module"].source, "bulk");
+  const fresh = readAliasFile(bulkRoot).entries["approval-workflow.ts"];
+  assert.ok(fresh.id && fresh.identity, "bulk sign records id and identity");
+  assert.equal(entryPathState(path.join(bulkRoot, "approval-workflow.ts"), fresh), "valid");
+  const emptyPass = execute("bulkSign", { dir: bulkRoot });
+  assert.equal(emptyPass.status, "skipped", "nothing to sign is reported as skipped");
+  assert.equal(emptyPass.message, "没有可补签的项目");
+  assert.equal(emptyPass.total, 0);
+
+  // paths filter must be proven on unsigned items, not inferred from already-signed ones.
+  const scopedRoot = path.join(root, "scoped");
+  fs.mkdirSync(scopedRoot);
+  fs.writeFileSync(path.join(scopedRoot, "pick.ts"), "pick");
+  fs.writeFileSync(path.join(scopedRoot, "skip.ts"), "skip");
+  execute("init", { dir: scopedRoot });
+  const scoped = execute("bulkSign", { dirs: [scopedRoot], paths: [path.join(scopedRoot, "pick.ts")] });
+  assert.equal(scoped.total, 1, "paths filter limits candidates to selected items");
+  assert.equal(scoped.items[0].name, "pick.ts");
+  assert.equal(execute("bulkSign", { dirs: [scopedRoot], paths: [path.join(scopedRoot, "PICK.ts")] }).total, 1,
+    "path basename comparison is case-insensitive");
+  const outside = path.join(root, "outside.txt");
+  fs.writeFileSync(outside, "outside");
+  assert.equal(execute("bulkSign", { dirs: [scopedRoot], paths: [outside] }).total, 0,
+    "paths outside the directory are ignored");
+  assert.equal(execute("bulkSign", { dir: path.join(root, "missing") }).status, "skipped");
+  assert.equal(execute("bulkSign", { dir: path.join(scopedRoot, "pick.ts") }).items[0].reason, "目录不存在或不是文件夹");
+  const reviewed = execute("bulkSign", { dir: scopedRoot }).items.map(item =>
+    ({ path: item.path, expectedIdentity: item.identity, signature: "已审核 " + item.name }));
+  const saveReviewed = () => execute("bulkSign", { dir: scopedRoot, write: true, edits: reviewed });
+  assert.equal(saveReviewed().signed, 2);
+  assert.equal(readAliasFile(scopedRoot).entries["pick.ts"].signature, "已审核 pick.ts");
+  assert.equal(execute("resolve", { query: "已审核 pick.ts" }).matches[0].path, reviewed.find(item => item.path.endsWith("pick.ts")).path);
+  assert.throws(saveReviewed, /重新预览/, "reviewed save must not overwrite an existing signature");
+  fs.writeFileSync(path.join(scopedRoot, "new.txt"), "new");
+  fs.writeFileSync(path.join(scopedRoot, "moved.txt"), "original");
+  const staleReview = execute("bulkSign", { dir: scopedRoot }).items.map(item =>
+    ({ path: item.path, expectedIdentity: item.identity, signature: item.signature }));
+  fs.renameSync(path.join(scopedRoot, "moved.txt"), path.join(scopedRoot, "old.txt"));
+  fs.writeFileSync(path.join(scopedRoot, "moved.txt"), "replacement");
+  assert.throws(() => execute("bulkSign", { dir: scopedRoot, write: true, edits: staleReview }), /moved\.txt/);
+  assert.equal(readAliasFile(scopedRoot).entries["new.txt"], undefined, "a stale item blocks the whole reviewed save");
+  const unregistered = fs.mkdtempSync(path.join(os.tmpdir(), "sp-unreg-"));
+  fs.writeFileSync(path.join(unregistered, "x.ts"), "x");
+  try {
+    const rejected = execute("bulkSign", { dir: unregistered, write: true });
+    assert.equal(rejected.status, "skipped");
+    assert.equal(rejected.items[0].reason, "目录不在已注册范围内");
+    assert.equal(fs.existsSync(path.join(unregistered, ".alias.json")), false, "unregistered directory must not be written");
+    const preview = execute("bulkSign", { dir: unregistered, workspace: true });
+    assert.equal(preview.willRegisterRoot, true);
+    const [pick] = preview.items;
+    assert.equal(pick.status, "preview");
+    assert.equal(fs.existsSync(path.join(unregistered, ".alias.json")), false);
+    assert.ok(!execute("list").roots.includes(unregistered), "preview must not register the folder");
+    assert.equal(execute("bulkSign", { dir: unregistered, workspace: true, write: true,
+      edits: [{ path: pick.path, expectedIdentity: pick.identity, signature: "本地工作区项目" }] }).signed, 1);
+    assert.equal(execute("resolve", { query: "本地工作区项目" }).status, "resolved");
+    fs.writeFileSync(path.join(unregistered, "y.ts"), "y");
+    assert.equal(execute("bulkSign", { dir: unregistered, workspace: true }).willRegisterRoot, false);
+  } finally { fs.rmSync(unregistered, { recursive: true, force: true }); }
+
+  // purpose: descriptive data for the agent, not part of identity verification.
+  const withPurpose = execute("sign", { path: path.join(root, "other.txt"), signature: "其他文件", purpose: "只读参考，不要修改" });
+  assert.equal(withPurpose.purpose, "只读参考，不要修改");
+  assert.equal(readAliasFile(root).entries["other.txt"].purpose, "只读参考，不要修改");
+  assert.throws(() => execute("sign", { path: path.join(root, "other.txt"), signature: "x", purpose: "第一行\n第二行" }), /单行/);
+  assert.throws(() => execute("sign", { path: path.join(root, "other.txt"), signature: "x", purpose: "a".repeat(201) }), /200/);
+  const purposeRoute = execute("route", { text: "其他文件" });
+  assert.equal(purposeRoute.proof.purpose, "只读参考，不要修改");
+  const changedPurpose = execute("sign", { path: path.join(root, "other.txt"), signature: "其他文件", purpose: "换一种描述" });
+  assert.equal(changedPurpose.purpose, "换一种描述");
+  assert.equal(execute("verify", { proof: purposeRoute.proof }).verified, true, "purpose changes must not invalidate an identity proof");
+
+  // doctor: read-only health check, never repairs anything.
+  const healthy = execute("doctor", { dir: root });
+  assert.equal(healthy.schemaVersion, "semantipath.doctor.v1");
+  assert.ok(healthy.entries >= 1);
+  const manifestBefore = fs.readFileSync(path.join(root, ".alias.json"), "utf8");
+  execute("doctor", { dir: root });
+  assert.equal(fs.readFileSync(path.join(root, ".alias.json"), "utf8"), manifestBefore, "doctor must not write");
+  const orphanRoot = path.join(root, "doctor-case");
+  fs.mkdirSync(orphanRoot);
+  fs.writeFileSync(path.join(orphanRoot, "gone.txt"), "x");
+  setEntry(orphanRoot, "gone.txt", { signature: "已删除" });
+  fs.unlinkSync(path.join(orphanRoot, "gone.txt"));
+  const report = execute("doctor", { dir: orphanRoot });
+  assert.ok(report.findings.some(item => item.kind === "orphan" && item.name === "gone.txt"));
+  assert.equal(report.passed, false);
+  assert.equal(fs.readFileSync(path.join(orphanRoot, ".alias.json"), "utf8").includes("已删除"), true, "doctor reports but does not prune");
+
   const broken = path.join(root, "broken");
   fs.mkdirSync(broken); fs.writeFileSync(path.join(broken, "target.txt"), "target");
   fs.writeFileSync(path.join(broken, ".alias.json"), '{"entries":');
   assert.throws(() => setEntry(broken, "target.txt", { signature: "must fail" }), /JSON/);
   assert.equal(fs.readFileSync(path.join(broken, ".alias.json"), "utf8"), '{"entries":');
   assert.equal(fs.readdirSync(root).some(name => name.endsWith(".tmp")), false);
-  console.log("[contract] PASS: Unicode, ID/title resolution, ambiguity, moves, stale identity, migration backup, corruption protection, find ranking");
+
+  // purpose rejects C1 controls too, matching the language-tag rule.
+  assert.throws(() => execute("sign", { path: path.join(root, "other.txt"), signature: "x", purpose: "a\u0085b" }), /单行/);
+  assert.throws(() => execute("sign", { path: path.join(root, "other.txt"), signature: "a\u009fb" }), /单行/);
+
+  // sign must refuse internal files: bulkSign, browse and candidates already do.
+  fs.writeFileSync(path.join(root, "desktop.ini"), "[.ShellClassInfo]\n");
+  assert.throws(() => execute("sign", { path: path.join(root, "desktop.ini"), signature: "shell 配置" }), /签名清单|Shell/);
+  assert.throws(() => execute("sign", { path: path.join(root, ".alias.json"), signature: "清单自己" }), /签名清单|Shell/);
+  assert.equal(readAliasFile(root).entries[".alias.json"], undefined, "the manifest must not describe itself");
+
+  // Signing a target that is itself a registered root must not register its parent.
+  const scopeProbe = path.join(root, "scope-probe");
+  fs.mkdirSync(scopeProbe);
+  execute("init", { dir: scopeProbe });
+  const rootsBefore = JSON.parse(fs.readFileSync(path.join(process.env.SEMANTIPATH_HOME, "config.json"), "utf8")).roots.length;
+  execute("sign", { path: scopeProbe, signature: "根本身" });
+  const rootsAfter = JSON.parse(fs.readFileSync(path.join(process.env.SEMANTIPATH_HOME, "config.json"), "utf8")).roots.length;
+  assert.equal(rootsAfter, rootsBefore, "signing a registered root must not widen the registered scope");
+  assert.equal(readAliasFile(root).entries["scope-probe"].signature, "根本身");
+
+  // doctor must see the same manifests the resolver can reach, and must report the
+  // name collisions that actually make route answer ambiguous.
+  const skipped = path.join(root, "dist");
+  fs.mkdirSync(skipped);
+  fs.writeFileSync(path.join(skipped, "built.txt"), "built");
+  setEntry(skipped, "built.txt", { signature: "构建产物" });
+  const skipReport = execute("doctor", { dir: root });
+  assert.equal(skipReport.findings.some(item => item.name === "built.txt"), false,
+    "doctor must skip the same directories the resolver skips");
+  const collision = path.join(root, "collision");
+  fs.mkdirSync(collision);
+  fs.writeFileSync(path.join(collision, "a.txt"), "a");
+  fs.writeFileSync(path.join(collision, "b.txt"), "b");
+  setEntry(collision, "a.txt", { signature: "签名甲", titles: { zh: "季度报表" } });
+  setEntry(collision, "b.txt", { signature: "签名乙", titles: { zh: "季度报表" } });
+  const collisionReport = execute("doctor", { dir: collision });
+  assert.ok(collisionReport.findings.some(item => item.kind === "duplicate_name"),
+    "doctor must report the title collision that makes route ambiguous");
+  assert.equal(execute("route", { text: "季度报表", dir: collision }).status, "ambiguous");
+
+  // An interrupted rebind leaves one object id on two records; doctor must flag it.
+  const twin = path.join(root, "twin");
+  fs.mkdirSync(twin);
+  fs.writeFileSync(path.join(twin, "one.txt"), "one");
+  fs.writeFileSync(path.join(twin, "two.txt"), "two");
+  const twinData = readAliasFile(twin);
+  twinData.entries["one.txt"] = { signature: "一号", id: "shared-object-id" };
+  twinData.entries["two.txt"] = { signature: "二号", id: "shared-object-id" };
+  writeAliasFile(twin, twinData, { force: true });
+  assert.ok(execute("doctor", { dir: twin }).findings.some(item => item.kind === "duplicate_id"));
+
+  // A stale read-modify-write must be refused instead of dropping the other writer's entries.
+  const racing = path.join(root, "racing");
+  fs.mkdirSync(racing);
+  fs.writeFileSync(path.join(racing, "first.txt"), "first");
+  const staleRead = readAliasFile(racing);
+  setEntry(racing, "first.txt", { signature: "先写者" });
+  assert.throws(() => writeAliasFile(racing, { ...staleRead, entries: { "first.txt": { signature: "后写者" } } }),
+    /已被其他程序修改/, "a stale manifest read must not overwrite newer content");
+  assert.equal(readAliasFile(racing).entries["first.txt"].signature, "先写者");
+  writeAliasFile(racing, { ...staleRead, entries: { "first.txt": { signature: "回滚" } } }, { force: true });
+  assert.equal(readAliasFile(racing).entries["first.txt"].signature, "回滚", "rollback must be able to force a restore");
+
+  console.log("[contract] PASS: Unicode, ID/title resolution, ambiguity, moves, stale identity, migration backup, corruption protection, find ranking, bulk sign, scope and doctor coverage");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

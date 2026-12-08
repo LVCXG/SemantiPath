@@ -5,17 +5,19 @@ import { fileURLToPath } from "node:url";
 import { callCore } from "../core/bridge.js";
 import { mount, context, renderBlock } from "../core/mount.js";
 import { watchRoots } from "../core/watch.js";
-import { loadConfig } from "../core/store.js";
+import { loadConfig, writeAliasFile } from "../core/store.js";
 
 const HELP = [
   "SemantiPath — 母语显示名，真实路径保持不变",
   "sp init [目录]                         注册签名库",
-  "sp sign <路径> <用途> [--alias 词] [--title lang=名称]",
+  "sp sign <路径> <签名> [--purpose AI提示] [--alias 词] [--title lang=名称]",
   "sp find <关键词> [--json] [--limit N]   搜索签名",
   "sp resolve <名称或 ID> [--dir 目录] [--json]  只解析唯一有效对象",
   "sp route <对话描述> [--dir 目录] [--json]     从自然语言中严格定位唯一虚拟签名",
   "sp verify <proof-json|-> [--json]        核验 route/proof 是否仍指向有效对象",
   "sp list [目录] [--json] / sp roots      查看签名与目录",
+  "sp activity [--tail N] / sp activity-clear  查看或清空定位留痕",
+  "sp doctor [--dir 目录]                  只读检查签名健康度（不自动修）",
   "sp scan [目录] [--write]                生成本地签名建议",
   "sp propose <文件或目录>                      收集元数据签名建议素材",
   "sp hosts / sp host-preview <ID>         检测 AI 宿主并预览配对配置",
@@ -25,6 +27,7 @@ const HELP = [
   "sp host-remove <ID>                     移除 SemantiPath 管理的宿主配置",
   "sp sync [目录] [--write] [--prune]      默认只读；显式 --write 才修复",
   "sp bulk <TSV 文件或 ->                  批量保存签名",
+  "sp bulk-fill [目录] [--write]           批量补签未签名项，默认只预览",
   "sp watch [目录] [--write]               监听新增项目",
   "sp off / sp status / sp open / sp exit",
   "sp open / sp tray                      唤出主窗口",
@@ -38,7 +41,7 @@ const HELP = [
 function parse(argv) {
   const flags = { aliases: [], titles: [] }, args = [];
   const booleans = new Set(["write", "json", "markdown", "check", "prune", "refresh"]);
-  const values = new Set(["alias", "title", "limit", "source", "format", "plan-id", "dir"]);
+  const values = new Set(["alias", "title", "limit", "source", "format", "plan-id", "dir", "tail", "purpose"]);
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
     if (!token.startsWith("--")) { args.push(token); continue; }
@@ -53,6 +56,8 @@ function parse(argv) {
   }
   if (flags.limit && (!Number.isInteger(Number(flags.limit)) || Number(flags.limit) < 1 || Number(flags.limit) > 50))
     throw new Error("--limit 须为 1–50 的整数");
+  if (flags.tail && (!Number.isInteger(Number(flags.tail)) || Number(flags.tail) < 1 || Number(flags.tail) > 1000))
+    throw new Error("--tail 须为 1–1000 的整数");
   return { flags, args };
 }
 
@@ -76,7 +81,8 @@ async function main() {
         return [value.slice(0, separator), value.slice(separator + 1)];
       }));
       params = { path: args[0], signature: args.slice(1).join(" "), source: flags.source || "user",
-        ...(flags.aliases.length ? { aliases: flags.aliases } : {}), ...(flags.titles.length ? { titles } : {}) };
+        ...(flags.aliases.length ? { aliases: flags.aliases } : {}), ...(flags.titles.length ? { titles } : {}),
+        ...(flags.purpose ? { purpose: flags.purpose } : {}) };
       break;
     }
     case "find": case "resolve":
@@ -94,6 +100,9 @@ async function main() {
     }
     case "list": params = { dir: args[0] }; break;
     case "roots": method = "list"; break;
+    case "activity": method = "activity"; params = { tail: Number(flags.tail || 20) }; break;
+    case "activity-clear": method = "activityClear"; break;
+    case "doctor": method = "doctor"; params = { dir: flags.dir }; break;
     case "propose": params = { path: dir }; break;
     case "hosts": method = "hosts"; break;
     case "probe": params = { dir: args[0], refresh: Boolean(flags.refresh) }; break;
@@ -121,13 +130,59 @@ async function main() {
     }
     case "bulk": {
       const text = fs.readFileSync(args[0] && args[0] !== "-" ? args[0] : 0, "utf8");
-      const entries = [];
+      const rows = [];
       for (const line of text.split(/\r?\n/).filter(line => line.trim() && !line.startsWith("#"))) {
         const [target, signature, aliases = ""] = line.split("\t");
-        if (!target || !signature) throw new Error("每行需要路径<TAB>用途[<TAB>别名]");
-        entries.push(await callCore("sign", { path: target, signature, aliases: aliases.split(",").map(value => value.trim()).filter(Boolean), source: "user" }));
+        if (!target || !signature) throw new Error("每行需要路径<TAB>签名[<TAB>别名]");
+        rows.push({ path: path.resolve(target), signature,
+          aliases: aliases.split(",").map(value => value.trim()).filter(Boolean) });
       }
-      console.log(JSON.stringify({ signed: entries.length })); return;
+      // Capture identities before the first write: a file that changes mid-batch
+      // must be refused, not signed against a preview nobody reviewed.
+      const planned = [];
+      for (const row of rows) {
+        let material;
+        try { material = await callCore("propose", { path: row.path }); }
+        catch (error) { throw new Error("无法读取签名目标 " + row.path + "：" + error.message); }
+        planned.push({ ...row, expectedIdentity: material.identity });
+      }
+      const snapshots = new Map();
+      for (const row of planned) {
+        const dir = path.dirname(row.path);
+        if (snapshots.has(dir)) continue;
+        const file = path.join(dir, ".alias.json");
+        snapshots.set(dir, fs.existsSync(file) ? fs.readFileSync(file) : null);
+      }
+      const signed = [];
+      try {
+        for (const row of planned) {
+          await callCore("sign", { path: row.path, signature: row.signature, aliases: row.aliases,
+            expectedIdentity: row.expectedIdentity, source: "user" });
+          signed.push(row.path);
+        }
+      } catch (error) {
+        const rollbackErrors = [];
+        for (const [dir, before] of snapshots) {
+          const file = path.join(dir, ".alias.json");
+          try {
+            if (before === null) { if (fs.existsSync(file)) fs.unlinkSync(file); }
+            else writeAliasFile(dir, JSON.parse(before.toString("utf8")), { force: true });
+          } catch (rollbackError) { rollbackErrors.push(dir + "：" + rollbackError.message); }
+        }
+        throw new Error(`批量签名在第 ${signed.length + 1} 项失败` +
+          (rollbackErrors.length ? "；回滚未完成：" + rollbackErrors.join("；") : "；已回滚全部写入") +
+          "：" + error.message);
+      }
+      console.log(JSON.stringify({ signed: signed.length })); return;
+    }
+    case "bulk-fill": {
+      params = { dir: args[0] || process.cwd(), write: Boolean(flags.write) };
+      method = "bulkSign"; result = await callCore(method, params);
+      console.log(flags.json ? JSON.stringify(result, null, 2) :
+        (result.items.length ? result.items.map(item =>
+          `${item.status}\t${item.path}\t${item.signature || ""}${item.reason ? "\t" + item.reason : ""}`).join("\n") + "\n" : "") +
+        `共 ${result.total} 项，${result.write ? "已签名" : "待签名"} ${result.signed} 项，跳过 ${result.total - result.signed - result.failed} 项，失败 ${result.failed} 项。`);
+      return;
     }
     case "install": case "uninstall": {
       const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -161,6 +216,12 @@ async function main() {
   } else if (command === "sync") {
     console.log("检查 " + result.total + " 条签名" + (flags.write ? "（允许写入）" : "（只读）"));
     for (const action of result.actions) console.log(({ renamed: "重命名", moved: "移动", missing: "丢失", stale: "待确认" }[action.kind] || action.kind) + " " + action.entry.name + (action.applied ? " ✔ 已修复" : ""));
+  } else if (command === "doctor") {
+    const label = { error: "✗", warning: "⚠", info: "·" };
+    for (const item of result.findings)
+      console.log(`${label[item.level]} ${item.kind}  ${item.path || ""}  ${item.detail}${item.fix ? "  → " + item.fix : ""}`);
+    console.log(`共扫描 ${result.roots} 个根目录、${result.entries} 个条目；错误 ${result.counts.error}，警告 ${result.counts.warning}。`);
+    if (!result.passed) process.exitCode = 1;
   } else console.log(JSON.stringify(result, null, 2));
 }
 

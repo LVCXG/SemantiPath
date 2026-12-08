@@ -20,8 +20,11 @@ internal sealed partial class MainWindow
     private readonly RowStyle headingHeight = new(SizeType.Absolute, 180);
     private Control workbench = null!, editorView = null!;
     private Button connect = null!, previousPage = null!, nextPage = null!, toggle = null!, restoreFolder = null!, save = null!;
-    private Button upFolder = null!, editFolder = null!, applyItem = null!;
+    private Button upFolder = null!, editFolder = null!, applyItem = null!, batch = null!, batchSave = null!;
+    private Button selectFiltered = null!;
     private ToolStripMenuItem openItem = null!;
+    private readonly HashSet<string> selectedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private bool batchMode;
     private int page, filter;
     private bool checkingHosts;
     private string? previewLanguage;
@@ -219,9 +222,12 @@ internal sealed partial class MainWindow
         paging.Controls.AddRange([previousPage, pageText, nextPage]);
         board.Controls.Add(paging, 0, 3);
 
-        var actionBar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, BackColor = WorkPanel,
+        var actionBar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, BackColor = WorkPanel,
             Padding = new Padding(16, 9, 10, 7), Margin = new Padding(0, 8, 0, 0) };
         actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var display = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, AutoSize = true, Margin = Padding.Empty };
@@ -230,12 +236,31 @@ internal sealed partial class MainWindow
         display.Controls.Add(WorkLabel(T("Windows 显示", "Windows display"), 10, true), 0, 0);
         windowsState.AutoSize = true;
         display.Controls.Add(windowsState, 0, 1);
+        batchSave = Button(T("预览签名", "Review signatures"), BatchSignSelected, WorkCoral);
+        batchSave.AccessibleName = "Batch sign selected";
+        batch = Button(T("批量选择", "Select multiple"), ToggleBatchMode);
+        batch.AccessibleName = "Toggle batch selection";
+        selectFiltered = Button(T("全选筛选结果", "Select filtered items"), () =>
+        {
+            if (batchMode && !busy && !navigating)
+            {
+                selectedPaths.UnionWith(filteredUnsigned);
+                Populate();
+            }
+            return Task.CompletedTask;
+        });
+        hints.SetToolTip(selectFiltered, T("勾选当前筛选结果中所有未签名的项目，包括其他页。保留已有选择。",
+            "Select unsigned matches across all pages and keep prior selections."));
+        hints.SetToolTip(batch, T("勾选未签名项目，预览并编辑后一次保存。", "Pick unsigned items, edit the suggestions and save together."));
         restoreFolder = Button(T("恢复当前文件夹", "Restore current folder"), RestoreCurrentFolder);
         toggle = Button(T("应用到 Windows", "Apply to Windows"), ApplyCurrentFolder, WorkMint);
         Border(actionBar, left: WorkMint);
         actionBar.Controls.Add(display, 0, 0);
-        actionBar.Controls.Add(restoreFolder, 1, 0);
-        actionBar.Controls.Add(toggle, 2, 0);
+        actionBar.Controls.Add(batch, 1, 0);
+        actionBar.Controls.Add(selectFiltered, 2, 0);
+        actionBar.Controls.Add(batchSave, 3, 0);
+        actionBar.Controls.Add(restoreFolder, 4, 0);
+        actionBar.Controls.Add(toggle, 5, 0);
         board.Controls.Add(actionBar, 0, 4);
         workbench = board;
         save = Button(T("保存签名", "Save signature"), Save, WorkCoral);
@@ -325,6 +350,8 @@ internal sealed partial class MainWindow
         if (dialog.ShowDialog(this) == DialogResult.OK) await NavigateTo(input.Text);
     }
 
+    private string[] filteredUnsigned = [];
+
     private void Populate(bool animate = false)
     {
         if (loading) return;
@@ -349,7 +376,8 @@ internal sealed partial class MainWindow
             filters[i].Invalidate();
         }
         var visible = matches.Where(item => filter == 0 || item.State == (filter == 1 ? unsigned : pending)).ToArray();
-        var preview = entries.FirstOrDefault(entry => ReadString(entry, "signature") != null);
+        filteredUnsigned = batchMode ? visible.Where(item => item.State == unsigned).Select(item => EntryPath(item.Entry)).ToArray() : [];
+        var preview = entries.FirstOrDefault(entry => DisplayTitle(entry).Length > 0);
         int totalPages = Math.Max(1, (visible.Length + CardsPerPage - 1) / CardsPerPage);
         page = Math.Clamp(page, 0, totalPages - 1);
         pageText.Text = $"{page + 1} / {totalPages}";
@@ -371,12 +399,27 @@ internal sealed partial class MainWindow
                 var card = new SignatureTile(string.IsNullOrWhiteSpace(title) ? name : title, name, type, state,
                     syncedToWindows ? WorkMint : state == pending ? WorkCoral : WorkMuted, syncedToWindows);
                 card.Height = LogicalToDeviceUnits(102);
+                bool signed = HasSignatureRecord(entry);
+                card.Selectable = batchMode && !signed;
+                card.Selected = card.Selectable && selectedPaths.Contains(path);
                 int column = cards.Controls.Count % cards.ColumnCount;
                 int gap = LogicalToDeviceUnits(7);
                 card.Margin = new Padding(column * gap, 0, (cards.ColumnCount - 1 - column) * gap, LogicalToDeviceUnits(16));
                 card.Click += async (_, _) =>
                 {
                     if (busy || navigating) return;
+                    if (batchMode)
+                    {
+                        if (card.Selectable)
+                        {
+                            if (!selectedPaths.Add(path)) selectedPaths.Remove(path);
+                            card.Selected = selectedPaths.Contains(path);
+                            UpdateBatchButtons();
+                        }
+                        else if (signed)
+                            Report(T("此项目已有签名。退出批量选择后可以单独编辑。", "This item has a signature. Exit batch selection to edit it."));
+                        return;
+                    }
                     if (type == "DIR") await NavigateTo(path);
                     else if (ConfirmLeaveEditor()) { Edit(entry); label.Focus(); }
                 };
@@ -407,7 +450,160 @@ internal sealed partial class MainWindow
         folderTitle.Text = string.IsNullOrWhiteSpace(folderSignature) ? FolderName(currentDirectory) : folderSignature;
         int synced = states.Count(item => item.State == T("已同步 Windows", "Synced to Windows"));
         int queued = states.Count(item => item.State == pending);
-        windowsState.Text = T($"已同步 {synced} 项 · 待同步 {queued} 项", $"{synced} synced · {queued} pending");
+        int stale = entries.Count(item => ReadString(item, "pathState") == "stale");
+        windowsState.Text = T($"已同步 {synced} 项 · 待同步 {queued} 项" + (stale > 0 ? $" · 失效 {stale} 项" : ""),
+            $"{synced} synced · {queued} pending" + (stale > 0 ? $" · {stale} stale" : ""));
+        UpdateBatchButtons();
+    }
+
+    private void UpdateBatchButtons()
+    {
+        if (batch == null || batchSave == null) return;
+        batch.Text = batchMode ? T("退出选择", "Exit selection") : T("批量选择", "Select multiple");
+        ((WorkButton)batch).Accent = batchMode ? WorkCoral : null;
+        batch.Enabled = !busy && !navigating && !editorView.Visible;
+        batchSave.Visible = selectFiltered.Visible = batchMode;
+        selectFiltered.Enabled = !busy && !navigating && filteredUnsigned.Any(path => !selectedPaths.Contains(path));
+        restoreFolder.Visible = toggle.Visible = !batchMode;
+        batchSave.Enabled = !busy && !navigating && batchMode && selectedPaths.Count > 0;
+        batchSave.Text = T($"预览签名 · {selectedPaths.Count} 项", $"Review signatures · {selectedPaths.Count}");
+        batchSave.Invalidate();
+    }
+
+    private Task ToggleBatchMode()
+    {
+        if (busy || navigating || editorView.Visible) return Task.CompletedTask;
+        batchMode = !batchMode;
+        selectedPaths.Clear();
+        Populate();
+        Report(batchMode ? T("勾选未签名项目。预览时可选择仅保存，或同步到 Windows。",
+            "Select unsigned items. In the preview, choose to save or also sync to Windows.") :
+            T("已退出批量选择。", "Batch selection closed."));
+        return Task.CompletedTask;
+    }
+
+    private async Task BatchSignSelected()
+    {
+        if (busy || navigating || !batchMode || selectedPaths.Count == 0) return;
+        string dir = currentDirectory;
+        var targets = selectedPaths.ToArray();
+        JsonElement preview = default;
+        await Run(T("正在生成签名预览…", "Preparing signatures…"),
+            () => controller.CallLocal("bulkSign", new { dir, paths = targets, workspace = true }),
+            onSuccess: json => preview = json, reload: false);
+        if (preview.ValueKind == JsonValueKind.Undefined) return;
+        var items = preview.GetProperty("items").EnumerateArray().ToArray();
+        var (saved, syncIds) = ReviewBatch(dir, items, preview.GetProperty("willRegisterRoot").GetBoolean());
+        if (!saved)
+        {
+            Report(T($"已保留 {targets.Length} 项选择。", $"{targets.Length} items still selected."));
+            return;
+        }
+        selectedPaths.Clear();
+        batchMode = false;
+        if (!await Reload()) return;
+        if (syncIds.Length > 0)
+            await ApplyDisplay(dir, null, syncIds, rememberDirectory: false);
+        else
+        {
+            int savedCount = items.Count(item => ReadString(item, "status") == "preview");
+            Report(T($"已保存 {savedCount} 项签名。可另行应用到 Windows。",
+                $"Saved {savedCount} signatures. You can now apply them to Windows."));
+        }
+    }
+
+    private (bool Saved, string[] SyncIds) ReviewBatch(string dir, JsonElement[] results, bool willRegisterRoot)
+    {
+        string title = T("预览批量签名", "Review batch signatures");
+        using var dialog = new Form { Text = title, ClientSize = new Size(680, 470), MinimumSize = new Size(520, 300),
+            StartPosition = FormStartPosition.CenterParent, Font = Font, Padding = new Padding(18) };
+        var layout = WorkGrid();
+        AddRow(layout, DialogHeading(dialog, title, T("按真实名称核对并编辑每项签名。", "Check the real names and edit each signature.")));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var rows = new TableLayoutPanel { ColumnCount = 3, Padding = new Padding(10) };
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 29));
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 39));
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
+        rows.Controls.Add(WorkLabel(T("真实名称", "Real name"), 10, true), 0, 0);
+        rows.Controls.Add(WorkLabel(T("虚拟签名", "Virtual signature"), 10, true), 1, 0);
+        rows.Controls.Add(WorkLabel(T("可执行操作", "Available action"), 10, true), 2, 0);
+        var items = results.Where(item => ReadString(item, "status") == "preview").ToArray();
+        var syncPaths = items.Select(EntryPath).Where(ShellNativeSupported).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        using var tooltips = new ToolTip();
+        var inputs = new List<TextBox>(items.Length);
+        for (int index = 0; index < results.Length; index++)
+        {
+            var item = results[index];
+            string name = item.GetProperty("name").GetString()!;
+            var label = new Label { Text = name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+            rows.Controls.Add(label, 0, index + 1);
+            tooltips.SetToolTip(label, name);
+            bool editable = ReadString(item, "status") == "preview";
+            if (editable)
+            {
+                var input = new TextBox { Text = ReadString(item, "signature"), AccessibleName = $"Signature: {name}" };
+                inputs.Add(input);
+                rows.Controls.Add(InputFrame(input, 36), 1, index + 1);
+            }
+            string action = !editable ? T("跳过 · ", "Skipped · ") + ReadString(item, "reason") :
+                syncPaths.Contains(EntryPath(item)) ? T("可同步到 Windows", "Windows sync available") : T("仅保存签名", "Save only");
+            var rowStatus = WorkLabel(action, 10, false);
+            rows.Controls.Add(rowStatus, 2, index + 1);
+            tooltips.SetToolTip(rowStatus, action);
+        }
+        layout.Controls.Add(Scrollable(rows, WorkPanel, Padding.Empty), 0, 1);
+        var note = WorkLabel(T($"共 {results.Length} 项 · 可保存 {items.Length} 项 · 可同步 {syncPaths.Count} 项",
+            $"{results.Length} selected · {items.Length} can be saved · {syncPaths.Count} can sync"), 10, false);
+        AddRow(layout, note);
+        if (willRegisterRoot)
+            AddRow(layout, WorkLabel(T("保存后，此文件夹会加入 SemantiPath 的签名检索范围。",
+                "Saving adds this folder to SemantiPath's signature search."), 10, false));
+        var actions = WorkFlow();
+        actions.FlowDirection = FlowDirection.RightToLeft;
+        actions.WrapContents = true;
+        var saveBatch = new WorkButton { Text = T("仅保存签名", "Save signatures only"),
+            AccessibleName = "Save batch signatures", AutoSize = true, Enabled = items.Length > 0 };
+        var saveAndSync = new WorkButton { Text = T("保存并同步到 Windows", "Save and sync to Windows"),
+            AccessibleName = "Save and sync batch to Windows", AutoSize = true, Enabled = syncPaths.Count > 0 };
+        var cancel = new WorkButton { Text = T("返回选择", "Back to selection"), DialogResult = DialogResult.Cancel, AutoSize = true };
+        actions.Controls.AddRange([saveAndSync, saveBatch, cancel]);
+        AddRow(layout, actions);
+        dialog.Controls.Add(layout);
+        ThemeDialog(dialog, saveBatch, cancel);
+        dialog.FormClosing += (_, e) => { if (!cancel.Enabled) e.Cancel = true; };
+        string[] syncIds = [];
+        async void SaveBatch(object? sender, EventArgs _)
+        {
+            if (inputs.FirstOrDefault(input => string.IsNullOrWhiteSpace(input.Text)) is { } empty)
+            {
+                note.Text = T("请为每个项目填写签名。", "Enter a signature for each item.");
+                empty.Focus();
+                return;
+            }
+            rows.Enabled = saveBatch.Enabled = saveAndSync.Enabled = cancel.Enabled = false;
+            note.Text = T("正在保存…", "Saving…");
+            note.ForeColor = WorkMuted;
+            try
+            {
+                var edits = items.Select((item, index) => new {
+                    path = EntryPath(item), signature = inputs[index].Text, expectedIdentity = item.GetProperty("identity") }).ToArray();
+                var result = (JsonElement)await controller.CallLocal("bulkSign", new { dir, edits, write = true, workspace = true });
+                if (result.GetProperty("signed").GetInt32() != items.Length) throw new IOException(ReadString(result, "message"));
+                if (sender == saveAndSync)
+                    syncIds = result.GetProperty("items").EnumerateArray().Where(item => syncPaths.Contains(EntryPath(item)))
+                        .Select(item => item.GetProperty("id").GetString()!).ToArray();
+            }
+            catch (Exception ex) { note.Text = ex.Message; note.ForeColor = WorkError; return; }
+            finally
+            {
+                rows.Enabled = saveBatch.Enabled = cancel.Enabled = true;
+                saveAndSync.Enabled = syncPaths.Count > 0;
+            }
+            dialog.DialogResult = DialogResult.OK;
+        }
+        saveBatch.Click += SaveBatch;
+        saveAndSync.Click += SaveBatch;
+        return (dialog.ShowDialog(this) == DialogResult.OK, syncIds);
     }
 
     private static bool SearchValues(JsonElement entry, string key, string query) =>

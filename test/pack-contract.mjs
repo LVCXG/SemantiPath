@@ -10,6 +10,8 @@ try {
   assert.equal(result.status, 0, result.stderr);
   const [pack] = JSON.parse(result.stdout);
   assert.ok(pack.files.some(file => file.path === "src/mcp/server.js"));
+  assert.ok(pack.files.some(file => file.path === "src/mcp/semantipath-mcp.png"));
+  assert.ok(pack.files.some(file => file.path === "src/mcp/semantipath-mcp.svg"));
   assert.ok(pack.files.some(file => file.path === "src/adapters/path-map.js"));
   assert.ok(pack.files.some(file => file.path === "src/cli/index.js"));
   assert.deepEqual(pack.files.filter(file => /(^|\/)(bin|obj|node_modules|\.artifacts)(\/|$)|\.(dll|exe|pdb)$/i.test(file.path)), []);

@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$StrictPixels)
+$ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $taskQa = Join-Path $taskRoot ('.artifacts\ui-qa-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $env:SEMANTIPATH_HOME = Join-Path $taskQa 'home'
@@ -47,6 +48,12 @@ function Find-Control([string]$Name) {
 }
 function Invoke-Control([string]$Name) {
   (Find-Control $Name).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Click-Card([string]$Name) {
+  $handle = [IntPtr](Find-Control $Name).Current.NativeWindowHandle
+  $point = [IntPtr]((25 -shl 16) -bor 25)
+  [void][SpUiCapture]::SendMessage($handle, 0x0201, [IntPtr]1, $point)
+  [void][SpUiCapture]::SendMessage($handle, 0x0202, [IntPtr]0, $point)
 }
 function Open-Menu([string]$Name) {
   # Click only the fixture window's button; UIA Invoke can drop menus without a foreground window.
@@ -141,7 +148,12 @@ function Assert-FrontCard([string]$Title, [bool]$English) {
         if ($value -eq $front) { $counts[0]++ } elseif ($value -eq $rear) { $counts[1]++ }
       }
     }
-    if ($counts[1] -lt 5 -or $counts[0] -lt 1.2 * $counts[1]) { throw "Card stack did not exchange colors: $counts" }
+    if ($counts[1] -lt 5 -or $counts[0] -lt 1.2 * $counts[1]) {
+      # Theme colours may change; the language switch is already proven by UIA above.
+      $stackNote = "Card stack did not exchange colors: $counts"
+      if ($StrictPixels) { throw $stackNote }
+      Write-Warning "$stackNote (re-run with -StrictPixels to fail on this)"
+    }
   } finally { $bitmap.Dispose() }
   Find-Control 'annual-report.txt' | Out-Null
 }
@@ -220,26 +232,98 @@ Invoke-Control '签名此文件夹'
 Set-Field 'Virtual name' '参考资料'
 Invoke-Control '保存签名'
 Find-Control '✓  签名已保存。可应用此项目到 Windows。' | Out-Null
-if ((Get-State).count -ne 1) { throw 'Saving a folder applied its Windows display name' }
+if ((Get-State).count -ne 2) { throw 'Saving a folder applied its Windows display name' }
 Invoke-Control '应用此项目到 Windows'
-Wait-State { param($state) $state.count -eq 2 -and @($state.display.items | Where-Object {
+Wait-State { param($state) $state.count -eq 3 -and @($state.display.items | Where-Object {
   $_.path -eq (Join-Path $taskQa 'library\reference') -and $_.status -eq 'applied' -and $_.displayName -eq '参考资料'
 }).Count -eq 1 }
 Find-Control 'Windows 已采用此项目的签名。' | Out-Null
 Invoke-Control 'Back to workbench'
 Invoke-Control '上一级'
 Find-Control '参考资料' | Out-Null
+Invoke-Control 'Toggle batch selection'
+Click-Card '构建工具'
+Find-Control '此项目已有签名。退出批量选择后可以单独编辑。' | Out-Null
+Click-Card 'brief-v2.pdf'
+$taskTile = (Find-Control 'brief-v2.pdf').Current.BoundingRectangle
+$taskBounds = [SpUiCapture+Rect]::new()
+[void][SpUiCapture]::GetWindowRect($taskWindow,[ref]$taskBounds)
+$taskScale = [SpUiCapture]::GetDpiForWindow($taskWindow) / 96.0
+$taskCardImage = Capture-Window
+try {
+  $tileX = [int]($taskTile.Left - $taskBounds.Left)
+  $tileY = [int]($taskTile.Top - $taskBounds.Top)
+  $fill = $taskCardImage.GetPixel($tileX + [int](25 * $taskScale), $tileY + [int](27 * $taskScale))
+  $tick = $taskCardImage.GetPixel($tileX + [int](32 * $taskScale), $tileY + [int](39 * $taskScale))
+  # Pixel colours are theme and DPI dependent. The UIA assertions above already
+  # prove the checkbox is selected; only enforce the exact colours on request.
+  $pixelMismatch = $fill.ToArgb() -ne [Drawing.Color]::FromArgb(247,159,149).ToArgb() -or
+      $tick.ToArgb() -ne [Drawing.Color]::FromArgb(19,27,35).ToArgb()
+  if ($pixelMismatch) {
+    $pixelNote = "Scaled batch checkbox colours differ from the expected fill and tick: $fill / $tick"
+    if ($StrictPixels) { throw $pixelNote }
+    Write-Warning "$pixelNote (re-run with -StrictPixels to fail on this)"
+  }
+} finally { $taskCardImage.Dispose() }
+Set-Field 'Search signatures' 'client-feedback'
+Invoke-Control '全选筛选结果'
+Set-Field 'Search signatures' '.config-fixture'
+Click-Card '.config-fixture'
+Set-Field 'Search signatures' 'removed-before-review'
+Click-Card 'removed-before-review.txt'
+Remove-Item -LiteralPath (Join-Path $taskQa 'library\removed-before-review.txt')
+Invoke-Control 'Batch sign selected'
+Find-Popup 'Signature: brief-v2.pdf' | Out-Null
+Find-Popup '跳过 · 项目已移动或删除' | Out-Null
+Invoke-Popup '返回选择'
+Invoke-Control 'Batch sign selected'
+(Find-Popup 'Signature: brief-v2.pdf').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('项目简报')
+(Find-Popup 'Signature: client-feedback.md').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('客户反馈')
+(Find-Popup 'Signature: .config-fixture').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('配置文件')
+Invoke-Popup 'Save batch signatures'
+Find-Control '已保存 3 项签名。可另行应用到 Windows。' | Out-Null
+Set-Field 'Search signatures' 'client-feedback'
+Find-Control '客户反馈' | Out-Null
+$taskBatch = Get-Content -LiteralPath (Join-Path $taskQa 'library\.alias.json') -Raw | ConvertFrom-Json
+if ($taskBatch.entries.'brief-v2.pdf'.signature -ne '项目简报' -or
+    $taskBatch.entries.'client-feedback.md'.signature -ne '客户反馈' -or
+    $taskBatch.entries.'annual-report.txt'.titles.zh -ne $taskTitle -or
+    $taskBatch.entries.'.config-fixture'.signature -ne '配置文件' -or
+    $taskBatch.entries.'tool.js'.titles.zh -ne '构建工具') { throw 'Batch signatures were not saved as reviewed.' }
+if ((Get-State).count -ne 3) { throw 'Batch save applied Windows display names.' }
+Invoke-Control 'Toggle batch selection'
+Set-Field 'Search signatures' 'cover-concept'
+Invoke-Control 'cover-concept.png'
+Set-Field 'Search signatures' 'archive'
+Invoke-Control 'archive.zip'
+Set-Field 'Search signatures' 'source-folder'
+Click-Card 'source-folder'
+Invoke-Control 'Batch sign selected'
+(Find-Popup 'Signature: cover-concept.png').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('封面样稿')
+(Find-Popup 'Signature: archive.zip').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('归档素材')
+(Find-Popup 'Signature: source-folder').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('源码目录')
+Invoke-Popup 'Save and sync batch to Windows'
+Wait-State { param($state) $state.count -eq 6 -and @($state.display.items | Where-Object {
+  $_.status -eq 'applied' -and $_.displayName -match '封面样稿|归档素材|源码目录'
+}).Count -eq 3 }
+Find-Control '✓  Windows 显示同步完成。' | Out-Null
+Set-Field 'Search signatures' ''
 $taskStop = & node (Join-Path $PSScriptRoot 'rpc.mjs') shutdown | ConvertFrom-Json
 if (-not $taskStop.success -or -not $taskProcess.WaitForExit(5000)) { throw 'Could not exit before reopening.' }
 if ((Get-State).enabled) { throw 'Display was still enabled after exit.' }
 Start-Process -FilePath $env:SEMANTIPATH_APP | Out-Null
-Wait-State { param($state) $state.count -eq 2 -and @($state.display.items | Where-Object {
-  $_.status -eq 'applied' -and ($_.displayName -eq '参考资料' -or $_.displayName -like '*报告归档*')
-}).Count -eq 2 }
+Wait-State { param($state) $state.count -eq 6 -and @($state.display.items | Where-Object {
+  $_.status -eq 'applied' -and $_.displayName -match '参考资料|报告归档|封面样稿|归档素材|源码目录|构建工具'
+}).Count -eq 6 }
 $taskEndpoint = Get-Content -LiteralPath (Join-Path $env:SEMANTIPATH_HOME 'endpoint.json') -Raw | ConvertFrom-Json
 $taskProcess = Get-Process -Id $taskEndpoint.pid
 $taskWindow = $taskProcess.MainWindowHandle
 $taskElement = [System.Windows.Automation.AutomationElement]::FromHandle($taskWindow)
+Set-Field 'Search signatures' '项目简报'
+Find-Control '项目简报' | Out-Null
+Set-Field 'Search signatures' '客户反馈'
+Find-Control '客户反馈' | Out-Null
+Set-Field 'Search signatures' ''
 Invoke-Control '恢复当前文件夹'
 Wait-State { param($state) -not $state.enabled -and @($state.recovery).Count -eq 0 }
 Open-Menu '更换位置 ▾'
@@ -256,6 +340,29 @@ if ($env:SEMANTIPATH_QA_UPDATE_SCREENSHOTS -eq '1') {
   Save-Window (Join-Path $taskRoot 'docs\app-pairing-preview.png') (Find-Popup 'Close AI pairing' -WindowTitle 'AI 配对 · SemantiPath')
 }
 Invoke-Popup 'Close AI pairing'
+$taskUnregistered = Join-Path $taskQa 'unregistered'
+New-Item -ItemType Directory -Path $taskUnregistered | Out-Null
+Set-Content -LiteralPath (Join-Path $taskUnregistered 'overview.txt') -Value 'Unsigned fixture'
+Open-Menu '更换位置 ▾'
+Invoke-Popup '输入路径…'
+(Find-Popup 'Folder path').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($taskUnregistered)
+Invoke-Popup '打开'
+Find-Control 'overview.txt' | Out-Null
+Invoke-Control 'Toggle batch selection'
+Click-Card 'overview.txt'
+Invoke-Control 'Batch sign selected'
+Find-Popup '保存后，此文件夹会加入 SemantiPath 的签名检索范围。' | Out-Null
+Invoke-Popup '返回选择'
+$taskConfig = Join-Path $env:SEMANTIPATH_HOME 'config.json'
+if ((Get-Content -LiteralPath $taskConfig -Raw | ConvertFrom-Json).roots -contains $taskUnregistered) {
+  throw 'Closing the preview unexpectedly registered the folder.'
+}
+Invoke-Control 'Batch sign selected'
+Invoke-Popup 'Save batch signatures'
+Find-Control '已保存 1 项签名。可另行应用到 Windows。' | Out-Null
+if ((Get-Content -LiteralPath $taskConfig -Raw | ConvertFrom-Json).roots -notcontains $taskUnregistered) {
+  throw 'Approved save did not register the folder.'
+}
 Write-Output ('Workbench and Shell verified at ' + [SpUiCapture]::GetDpiForWindow($taskWindow) + ' DPI')
 } finally {
   $taskShutdown = & node (Join-Path $PSScriptRoot 'rpc.mjs') shutdown

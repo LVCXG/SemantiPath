@@ -1,6 +1,6 @@
 {
   "name": "semantipath",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Non-destructive virtual signatures (aliases) for your files — addressable by humans and AI. Real names never change.",
   "type": "module",
   "license": "MIT",

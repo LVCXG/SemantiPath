@@ -9,6 +9,35 @@ export const inside = (root, target) => {
   return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative));
 };
 
+/**
+ * Resolve junctions and symlinks on the deepest existing ancestor and keep any
+ * missing tail, so a scope check stays correct for a target that does not exist yet.
+ */
+export function physicalPath(target) {
+  const tail = [];
+  let current = path.resolve(target);
+  for (let depth = 0; depth < 64; depth++) {
+    try { return path.join(fs.realpathSync(current), ...[...tail].reverse()); }
+    catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(target);
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+  return path.resolve(target);
+}
+
+/**
+ * inside() on resolved paths. A lexical check alone accepts a path that physically
+ * leaves its root through a junction, so both sides must be resolved first.
+ */
+export function insidePhysical(root, target) {
+  try { return inside(fs.realpathSync(path.resolve(root)), physicalPath(target)); }
+  catch { return false; }
+}
+
 function candidates(directory, segment, requireIdentity) {
   let entries;
   try { entries = listEntries(directory); }

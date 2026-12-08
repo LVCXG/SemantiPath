@@ -19,6 +19,9 @@ export function searchKey(value) {
 // Matches C# char.IsControl: C0, DEL and the C1 range (U+0080-U+009F).
 const LANGUAGE_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f<>:"/\\|?*=]/;
 
+/** Single-line text everywhere: C0, DEL and C1 control characters are all rejected. */
+export const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
 /** Canonical storage form for a language tag, so NFC/NFD spellings cannot split into two keys. */
 export function normalizeLanguageTag(value) {
   return String(value ?? "").normalize("NFC");

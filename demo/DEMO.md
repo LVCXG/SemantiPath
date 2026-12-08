@@ -155,7 +155,7 @@ npm test
 ```
 
 ```text
-[smoke] 握手完成: semantipath@0.8.0
+[smoke] 握手完成: semantipath@0.9.0
 [smoke] 工具齐备: sp_find, sp_resolve, sp_route, sp_verify, sp_list, sp_roots, sp_propose, sp_probe, sp_adapt, sp_capabilities, sp_context
 [smoke] sp_roots 返回 1 个根目录 ✓
 [smoke] sp_find("图片压缩") 命中 project-2024-final-v2 ✓

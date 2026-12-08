@@ -45,6 +45,8 @@ internal sealed class Controller : IDisposable
     internal bool QuitRequested { get; private set; }
     internal bool ShuttingDown { get; private set; }
     internal string? StartupError { get; private set; }
+    /// <summary>Last background refresh failure. Reported but never blocks applying display names.</summary>
+    internal string? RefreshError { get; private set; }
     internal event Action? Changed;
     internal event Action<string?>? ShowRequested;
     internal event Action? ExitRequested;
@@ -92,7 +94,7 @@ internal sealed class Controller : IDisposable
     private static bool IsDirectChild(string path, string directory) =>
         string.Equals(Path.GetDirectoryName(path), directory, StringComparison.OrdinalIgnoreCase);
     private object Status() => new { enabled = Enabled, count = display.Active.Count, language = Settings.Lang,
-        recovery = display.Active.ToArray(), startupError = StartupError,
+        recovery = display.Active.ToArray(), startupError = StartupError, refreshError = RefreshError,
         legacyRecoveryErrors = display.LegacyErrors.ToArray(), display = new { items = displayResults.Values.ToArray() },
         desiredState, actualState, activeDirectories = Settings.ActiveDirectories.ToArray(),
         activeDirectory = Settings.LastDirectory, workerPid = worker.ProcessId, shuttingDown = ShuttingDown };
@@ -334,8 +336,8 @@ internal sealed class Controller : IDisposable
                 default:
                     if (!local && method == "propose" && args.TryGetProperty("includeContentPaths", out _))
                         throw new IOException("正文预览只能从 SemantiPath 界面打开。");
-                    if (!new[] { "find", "resolve", "route", "verify", "list", "browse", "context", "capabilities", "probe", "adapt", "adaptApply", "snapshot", "sign", "propose", "init", "sync", "rebind", "scan",
-                        "hosts", "hostStatuses", "hostPreview", "hostInstall", "hostRemove" }.Contains(method) &&
+                    if (!new[] { "find", "resolve", "route", "verify", "list", "browse", "context", "capabilities", "probe", "adapt", "adaptApply", "snapshot", "sign", "propose", "init", "sync", "rebind", "scan", "bulkSign",
+                        "hosts", "hostStatuses", "hostPreview", "hostInstall", "hostRemove", "doctor", "activity", "activityClear" }.Contains(method) &&
                         !(local && method is ("candidatePreview" or "candidateImport")))
                         throw new IOException("Unknown controller method: " + method);
                     if (method == "rebind")
@@ -345,14 +347,26 @@ internal sealed class Controller : IDisposable
                         Settings.ResumeDisplay.Clear();
                         SaveSettings();
                     }
+                    if (method == "bulkSign" && !local && args.TryGetProperty("workspace", out _))
+                        throw new IOException("此目录批量签名入口仅供 SemantiPath 界面使用。");
                     result = await worker.Call(method, args);
+                    bool bulkWrote = method == "bulkSign" && args.TryGetProperty("write", out var bulkWrite) && bulkWrite.ValueKind == JsonValueKind.True;
                     if (method == "sign" && result is JsonElement signed)
                     {
                         string id = signed.GetProperty("id").GetString()!;
                         if (!Settings.DisplayIds.Contains(id)) Settings.DisplayIds.Add(id);
                         SaveSettings();
                     }
-                    bool wrote = method is "sign" or "init" or "rebind" or "candidateImport" || (method is "sync" or "scan") && args.TryGetProperty("write", out var write) && write.ValueKind == JsonValueKind.True;
+                    if (bulkWrote && result is JsonElement bulkResult && bulkResult.TryGetProperty("items", out var bulkItems))
+                    {
+                        bool changed = false;
+                        foreach (var item in bulkItems.EnumerateArray())
+                            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var itemId) &&
+                                itemId.ValueKind == JsonValueKind.String && itemId.GetString() is { Length: > 0 } id &&
+                                !Settings.DisplayIds.Contains(id)) { Settings.DisplayIds.Add(id); changed = true; }
+                        if (changed) SaveSettings();
+                    }
+                    bool wrote = method is "sign" or "init" or "rebind" or "candidateImport" || bulkWrote || (method is "sync" or "scan") && args.TryGetProperty("write", out var write) && write.ValueKind == JsonValueKind.True;
                     if (method == "browse")
                         Watch((JsonElement)result, !watchInitialized);
                     else if (wrote || method == "snapshot")
@@ -442,19 +456,34 @@ internal sealed class Controller : IDisposable
     {
         if (ShuttingDown || stopping.IsCancellationRequested || Interlocked.Exchange(ref refreshPending, 0) == 0) return;
         await queue.WaitAsync();
+        var changed = dirtyManifests.ToArray();
+        bool moved = Interlocked.Exchange(ref pendingMoves, 0) != 0;
         try
         {
             if (ShuttingDown) return;
-            var changed = dirtyManifests.ToArray();
-            foreach (var entry in changed) ((ICollection<KeyValuePair<string, long>>)dirtyManifests).Remove(entry);
-            bool moved = Interlocked.Exchange(ref pendingMoves, 0) != 0;
-            if (!moved && changed.All(entry => knownManifests.TryGetValue(entry.Key, out var stamp) && stamp == ManifestStamp(entry.Key))) return;
+            if (!moved && changed.All(entry => knownManifests.TryGetValue(entry.Key, out var stamp) && stamp == ManifestStamp(entry.Key)))
+            {
+                foreach (var entry in changed) ((ICollection<KeyValuePair<string, long>>)dirtyManifests).Remove(entry);
+                return;
+            }
             await worker.Call("sync", new { write = true, migrate = false });
             var snapshot = await worker.Call("snapshot");
             Watch(snapshot);
+            foreach (var entry in changed) ((ICollection<KeyValuePair<string, long>>)dirtyManifests).Remove(entry);
+            RefreshError = null;
             Changed?.Invoke();
         }
-        catch (Exception ex) { if (!ShuttingDown) { StartupError = ex.Message; AppPaths.Log("sync: " + ex.Message); Changed?.Invoke(); } }
+        catch (Exception ex)
+        {
+            if (ShuttingDown) return;
+            // A transient refresh failure must not block applying display names, and the
+            // observed changes must survive so the next pass retries them.
+            foreach (var entry in changed) dirtyManifests[entry.Key] = entry.Value;
+            if (moved) Interlocked.Exchange(ref pendingMoves, 1);
+            RefreshError = ex.Message;
+            AppPaths.Log("sync: " + ex.Message);
+            Changed?.Invoke();
+        }
         finally { queue.Release(); }
     }
 
@@ -463,9 +492,26 @@ internal sealed class Controller : IDisposable
         while (!stopping.IsCancellationRequested)
         {
             var pipe = new NamedPipeServerStream(AppPaths.Pipe, PipeDirection.InOut, 16, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            try { await pipe.WaitForConnectionAsync(stopping.Token); _ = Handle(pipe); }
+            try { await pipe.WaitForConnectionAsync(stopping.Token); _ = Guard(pipe); }
             catch (OperationCanceledException) { pipe.Dispose(); break; }
-            catch (Exception ex) { pipe.Dispose(); AppPaths.Log("pipe: " + ex.Message); break; }
+            catch (Exception ex)
+            {
+                pipe.Dispose();
+                AppPaths.Log("pipe: " + ex.Message);
+                // One bad connection must not take the IPC endpoint down for the rest
+                // of the session: sp and every MCP client would silently lose it.
+                try { await Task.Delay(200, stopping.Token); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+    }
+    private async Task Guard(NamedPipeServerStream pipe)
+    {
+        try { await Handle(pipe); }
+        catch (Exception ex)
+        {
+            AppPaths.Log("pipe handler: " + ex.Message);
+            try { pipe.Dispose(); } catch { }
         }
     }
     private async Task Handle(NamedPipeServerStream pipe)

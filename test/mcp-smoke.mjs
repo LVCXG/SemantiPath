@@ -108,6 +108,10 @@ if (initRes.error) die(`initialize 返回错误: ${JSON.stringify(initRes.error)
 if (initRes.result?.serverInfo?.name !== "semantipath") {
   die(`serverInfo 异常: ${JSON.stringify(initRes.result)}`);
 }
+const [icon] = initRes.result.serverInfo.icons ?? [];
+if (icon?.mimeType !== "image/png" || !icon.src.startsWith("data:image/png;base64,") ||
+    !Buffer.from(icon.src.split(",")[1], "base64").equals(fs.readFileSync(path.join(root, "src/mcp/semantipath-mcp.png"))))
+  die("MCP 握手未返回 SemantiPath 图标");
 step(`握手完成: ${initRes.result.serverInfo.name}@${initRes.result.serverInfo.version}`);
 
 notify("notifications/initialized");

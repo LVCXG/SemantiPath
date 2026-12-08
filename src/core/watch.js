@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { proposeSignature } from "./scan.js";
-import { setEntry } from "./store.js";
+import { addRoot, setEntry } from "./store.js";
 import { SKIP_DIRS } from "./util.js";
 
 export function rememberSeen(seen, full, now = Date.now(), maxSeen = 1000) {
@@ -56,7 +56,16 @@ export function watchRoots(roots, { write = false, log = console.log } = {}) {
     }
 
     if (write && registered) {
-      setEntry(parent, path.basename(full), { signature: proposal.signature, aliases: [], source: "scan" });
+      try {
+        // Match sp sign: a directory that receives signatures must become
+        // discoverable, otherwise the entry is written where nothing can find it.
+        addRoot(parent);
+        setEntry(parent, path.basename(full), { signature: proposal.signature, aliases: [], source: "scan" });
+      } catch (error) {
+        log(`✗ 自动签名失败  ${full}`);
+        log(`    ${error.message}`);
+        return;
+      }
       log(`✔ 自动签名  ${full}`);
       log(`    → ${proposal.signature}  [${proposal.basis}]`);
     } else if (write) {

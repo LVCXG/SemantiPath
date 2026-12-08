@@ -1,0 +1,13 @@
+﻿{
+    "testedAt":  "2026-12-04T12:30:02.9908085+00:00",
+    "passed":  true,
+    "fromVersion":  "0.8.4",
+    "toVersion":  "0.8.4",
+    "bundledRuntime":  true,
+    "upgradeRestored":  true,
+    "upgradePreservedId":  true,
+    "uninstallRestored":  true,
+    "fileContentPreserved":  true,
+    "productionRegistryPreserved":  true,
+    "cleanVmTested":  false
+}

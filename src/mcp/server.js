@@ -30,7 +30,12 @@ if (args.length) {
   if (!registeredDirectory(lookupRoot)) throw new Error("Lookup directory must be in a registered local directory.");
 }
 
-const server = new McpServer({ name: "semantipath", version: "0.8.0" });
+const icon = fs.readFileSync(new URL("./semantipath-mcp.png", import.meta.url));
+const { version } = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+const server = new McpServer({
+  name: "semantipath", title: "SemantiPath", version,
+  icons: [{ src: "data:image/png;base64," + icon.toString("base64"), mimeType: "image/png", sizes: ["128x128"] }],
+});
 const entry = z.object({
   id: z.string().optional(), path: z.string(), name: z.string(), signature: z.string().optional(),
   titles: z.record(z.string(), z.string()).optional(), aliases: z.array(z.string()).optional(),
@@ -50,7 +55,7 @@ const routeResult = z.object({
   proof: z.object({
     schemaVersion: z.string(), id: z.string().nullable(), path: z.string(), realName: z.string(),
     matchedName: z.string(), identity: z.record(z.string(), z.unknown()).nullable(),
-    pathState: z.literal("valid"), checkedAt: z.string(),
+    pathState: z.literal("valid"), checkedAt: z.string(), purpose: z.string().optional(),
   }).nullable(),
 }).passthrough();
 const proofInput = z.object({
@@ -109,7 +114,9 @@ function tool(name, method, description, input, output, readOnly = true) {
         if (!roots.some(root => inside(root, resolved)) || (lookupRoot && !inside(lookupRoot, resolved)))
           throw new Error("MCP 路径必须位于已登记的本地目录内");
       }
-      const result = lookupRoot ? execute(method, args) : await callCore(method, args);
+      const withCaller = ["route", "resolve", "verify"].includes(method)
+        ? { ...args, caller: "mcp" } : args;
+      const result = lookupRoot ? execute(method, withCaller) : await callCore(method, withCaller);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     } catch (error) {
       const result = { error: error.message };
@@ -152,7 +159,8 @@ tool("sp_context", "context", "Load the current directory's first-class virtual 
   { dir: z.string() }, z.object({ schemaVersion: z.string(), root: z.string(), manifest: z.string(),
     generatedAt: z.string(), manifestHash: z.string().nullable(), languages: z.array(z.string()),
     entries: z.array(z.object({ id: z.string().nullable(), realName: z.string(), realPath: z.string(),
-      displayNames: z.record(z.string(), z.string()), signature: z.string(), aliases: z.array(z.string()),
+      displayNames: z.record(z.string(), z.string()), signature: z.string(), purpose: z.string().optional(),
+      aliases: z.array(z.string()),
       pathState: z.enum(["valid", "missing", "stale", "unverified"]) })) }));
 
 await server.connect(new StdioServerTransport());

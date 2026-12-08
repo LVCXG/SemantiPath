@@ -2,7 +2,7 @@
 
 ## 构建
 
-开发环境需要 PowerShell、Node；Windows 自带的 .NET Framework C# 编译器仅用于构建资源种子。最终用户不需要 SDK 或 Node。
+开发环境使用 PowerShell 和 Node.js 24 LTS；`package.json` 的 `engines` 声明的是最低支持版本（Node.js 18.17），开发和发布构建在 24 LTS 上验证。引导脚本准备构建工具，Windows 应用和资源种子均由 .NET 10 SDK 构建；未安装项目内工具链时 `build.ps1` 会回退到系统 `dotnet`，并要求主版本不低于 10。安装包自带运行时。
 
 ~~~powershell
 npm ci
@@ -32,6 +32,10 @@ node test/windows-smoke.mjs
 ~~~
 
 npm test 在临时目录运行核心契约、MCP、身份追踪和 watch 测试。Windows 集成测试使用 .artifacts 中的独立样本。
+
+独立电脑实测记录安装包版本与 SHA-256、Windows 构建号与缩放比例、是否装过 SemantiPath、AI 客户端版本。用隔离样本验证混合批量签名、同步与恢复、退出重开、覆盖升级和卸载。记录资源管理器是否闪屏、测试图标是否移位、文件哈希及恢复日志是否正确。已有应用或开发环境的电脑记为「独立电脑实测」。首次安装是否通过另行记录。
+
+应用和 Shell 资源模板使用同一 .NET 10 SDK 构建。构建保留使用中的 Windows Shell 接口。升级运行时或依赖前核对官方支持周期与修补版本，并重新验收安装包。
 
 test/desktop-acceptance.mjs 会在真实桌面创建一个专用样本，必须在交互会话中运行；它恢复并核对原签名清单、INI、属性和桌面条目，禁止用于无授权的用户桌面。
 
