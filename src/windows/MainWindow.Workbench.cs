@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Text.Json;
 using static SemantiPath.WorkspaceTheme;
 using static SemantiPath.WorkbenchPalette;
@@ -8,7 +9,7 @@ namespace SemantiPath;
 internal sealed partial class MainWindow
 {
     private const int CardsPerPage = 18;
-    private readonly ContextMenuStrip places = WorkMenu();
+    private readonly ContextMenuStrip places = WorkMenu(checkMargin: true);
     private readonly TableLayoutPanel cards = new() { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, Margin = Padding.Empty };
     private readonly Label folderPath = new() { Dock = DockStyle.Fill, AutoEllipsis = true, ForeColor = WorkMuted };
     private readonly Label pageText = new() { AutoSize = true, ForeColor = WorkMuted, Margin = new Padding(5, 8, 5, 0) };
@@ -36,24 +37,31 @@ internal sealed partial class MainWindow
 
     private Control BuildLanguageMenu()
     {
-        var menu = WorkMenu();
-        languageMenu = Button("", () => Task.CompletedTask);
+        var menu = WorkMenu(checkMargin: true);
+        languageMenu = Button("", null);
         languageMenu.Click += (_, _) =>
         {
             foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
             menu.Items.Clear();
             foreach (var lang in new string?[] { null, "zh", "en" }.Concat(previewLanguages.Where(code => code is not ("zh" or "en"))))
-                menu.Items.Add(new ToolStripMenuItem(LanguageName(lang).Replace("&", "&&"), null, (_, _) =>
+            {
+                var item = WorkMenuItem(LanguageName(lang), (_, _) =>
                 {
                     previewLanguage = lang;
                     UpdateLanguageMenu();
                     page = 0;
                     Populate(animate: true);
-                }) { Checked = lang == PreviewLanguage, AccessibleName = "Preview " + (lang ?? "default") });
+                });
+                item.Checked = lang == PreviewLanguage;
+                item.AccessibleName = "Preview " + (lang ?? "default");
+                menu.Items.Add(item);
+            }
         };
         languageMenu.AccessibleName = "Signature preview";
         languageMenu.Margin = Padding.Empty;
         languageMenu.Anchor = AnchorStyles.Right;
+        languageMenu.MinimumSize = new Size(196, 42);
+        languageMenu.Padding = new Padding(14, 2, 14, 2);
         AttachMenu(languageMenu, menu);
         return languageMenu;
     }
@@ -91,23 +99,31 @@ internal sealed partial class MainWindow
         mark.Disposed += (_, _) => mark.Image?.Dispose();
         bar.Controls.Add(mark, 0, 0);
         bar.Controls.Add(WorkLabel("SemantiPath", 15, true), 1, 0);
-        connect = Button(T("连接 AI", "Connect AI"), ConnectAi);
-        connect.AccessibleName = "AI pairing";
+        connect = Button(T("MCP 配置", "MCP setup"), ConnectAi);
+        connect.AccessibleName = "写入 MCP 配置";
         bar.Controls.Add(connect, 2, 0);
         bar.Controls.Add(Button(T("设置", "Settings"), Settings), 3, 0);
-        var more = Button("•••", () => Task.CompletedTask);
+        var more = Button("•••", null);
         more.AccessibleName = "Workbench actions";
+        more.MinimumSize = new Size(48, 40);
         var actions = WorkMenu();
         AddMenuAction(actions, T("刷新工作区", "Refresh workspace"), async () => await Reload());
         AddMenuAction(actions, T("审核候选签名…", "Review signature candidates…"), ReviewSignatureCandidates);
-        actions.Items.Add(new ToolStripSeparator());
-        AddMenuAction(actions, T("恢复中心…", "Recovery center…"), Settings);
         AttachMenu(more, actions);
+        hints.SetToolTip(more, T("刷新工作区或审核候选签名", "Refresh workspace or review signature candidates"));
         bar.Controls.Add(more, 4, 0);
         bar.Paint += (_, e) =>
         {
-            using var pen = new Pen(WorkLine);
-            e.Graphics.DrawLine(pen, 0, bar.Height - 1, bar.Width, bar.Height - 1);
+            if (WorkbenchPalette.GameArt && WorkbenchPalette.HasGradient)
+            {
+                int height = Math.Max(2, LogicalToDeviceUnits(2));
+                WorkbenchPalette.FillTriGradient(e.Graphics, new Rectangle(0, Math.Max(0, bar.Height - height), bar.Width, height));
+            }
+            else
+            {
+                using var pen = new Pen(WorkLine);
+                e.Graphics.DrawLine(pen, 0, bar.Height - 1, bar.Width, bar.Height - 1);
+            }
         };
 
         var board = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Margin = Padding.Empty };
@@ -127,7 +143,7 @@ internal sealed partial class MainWindow
         location.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         location.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         location.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        location.Controls.Add(WorkLabel(T("签名工作台", "Signature workbench"), 30, true), 0, 0);
+        location.Controls.Add(WorkLabel(T("签名工作台", "Signature workbench"), UiThemes.Current.Minimal ? 24 : 30, true), 0, 0);
         var breadcrumb = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Height = 26, Margin = Padding.Empty };
         breadcrumb.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         breadcrumb.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -143,7 +159,8 @@ internal sealed partial class MainWindow
         breadcrumb.Controls.Add(folderPath, 1, 0);
         location.Controls.Add(breadcrumb, 0, 1);
         var locationActions = WorkFlow();
-        var switchFolder = Button(T("更换位置 ▾", "Change location ▾"), () => Task.CompletedTask);
+        var switchFolder = Button(T("更换位置 ▾", "Change location ▾"), null);
+        hints.SetToolTip(switchFolder, T("打开最近位置、输入路径或添加签名库", "Open recent places, enter a path, or add a signature library"));
         places.Opening += (_, args) => { FillPlaces(); args.Cancel = false; };
         AttachMenu(switchFolder, places);
         upFolder = Button(T("上一级", "Up"), NavigateUp);
@@ -157,17 +174,48 @@ internal sealed partial class MainWindow
         locationActions.Margin = new Padding(0, 7, 0, 0);
         location.Controls.Add(locationActions, 0, 2);
         heading.Controls.Add(location, 0, 0);
-        var art = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, -12, 1, -9), BackColor = Color.FromArgb(42, 63, 74) };
+        var art = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, -12, 1, -9), BackColor = WorkWall };
         art.Paint += (_, e) =>
         {
+            int px = Math.Max(1, LogicalToDeviceUnits(1));
+            if (WorkbenchPalette.Minimal)
+            {
+                var wash = new LinearGradientBrush(art.ClientRectangle, WorkPanel, WorkGlow, 32f);
+                e.Graphics.FillRectangle(wash, art.ClientRectangle);
+                wash.Dispose();
+                using var divider = new Pen(WorkLine, px);
+                e.Graphics.DrawLine(divider, 0, 0, 0, art.Height);
+                using var mark = new Pen(WorkCoral, Math.Max(2, LogicalToDeviceUnits(2)));
+                int right = Math.Max(0, art.Width - LogicalToDeviceUnits(24));
+                e.Graphics.DrawLine(mark, Math.Max(0, right - LogicalToDeviceUnits(30)), LogicalToDeviceUnits(9), right, LogicalToDeviceUnits(9));
+                return;
+            }
             int slope = LogicalToDeviceUnits(64);
             using var panel = new SolidBrush(WorkPanel);
-            using var dots = new SolidBrush(Color.FromArgb(59, 84, 97));
+            if (WorkbenchPalette.HasArtGradient)
+            {
+                WorkbenchPalette.FillTriGradient(e.Graphics, art.ClientRectangle, 18f, art: true);
+            }
+            else
+            {
+                using var wall = new SolidBrush(WorkWall);
+                e.Graphics.FillRectangle(wall, art.ClientRectangle);
+            }
+            using var mortar = new Pen(Color.FromArgb(WorkbenchPalette.GameArt ? 130 : 255, WorkLine), px);
+            using var shard = new SolidBrush(Color.FromArgb(210, WorkShard));
+            using var shardDim = new SolidBrush(Color.FromArgb(200, WorkShardDim));
+            int brick = LogicalToDeviceUnits(23), length = LogicalToDeviceUnits(46);
+            for (int y = 0; y < art.Height; y += brick)
+            {
+                e.Graphics.DrawLine(mortar, art.Width / 3, y, art.Width, y);
+                for (int x = art.Width / 3 + (y / brick % 2) * (length / 2); x < art.Width; x += length)
+                    e.Graphics.DrawLine(mortar, x, y, x, Math.Min(art.Height, y + brick));
+            }
+            e.Graphics.FillPolygon(shard, [new Point(art.Width - slope, 0), new Point(art.Width, 0),
+                new Point(art.Width, slope), new Point(art.Width - slope, 0)]);
+            e.Graphics.FillPolygon(shardDim, [new Point(art.Width / 2, art.Height), new Point(art.Width, art.Height),
+                new Point(art.Width, art.Height - slope / 2), new Point(art.Width / 2, art.Height)]);
             e.Graphics.FillPolygon(panel, [new Point(0, 0), new Point(slope, 0), new Point(0, art.Height)]);
-            int grid = LogicalToDeviceUnits(7);
-            for (int y = grid; y < art.Height; y += grid)
-                for (int x = art.Width / 2 + (y / grid % 2) * grid / 2; x < art.Width; x += grid)
-                    e.Graphics.FillRectangle(dots, x, y, Math.Max(1, grid / 6), Math.Max(1, grid / 6));
         };
         folderStack.BackColor = Color.Transparent;
         folderStack.Dock = DockStyle.None;
@@ -188,15 +236,16 @@ internal sealed partial class MainWindow
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         search.AccessibleName = "Search signatures";
         search.PlaceholderText = T("搜索虚拟名称、原文件名或别名", "Search names, file names, or aliases");
-        var searchBox = InputFrame(search, 39, "Ctrl F");
+        var searchBox = InputFrame(search, 42, "Ctrl F");
         searchBox.Margin = new Padding(0, 0, 16, 0);
         tools.Controls.Add(searchBox, 0, 0);
         var segments = WorkFlow();
         for (int i = 0; i < filters.Length; i++)
         {
             int target = i;
-            filters[i] = Button("", () => { filter = target; page = 0; Populate(); return Task.CompletedTask; });
+            filters[i] = Button("", () => { filter = target; page = 0; Populate(animate: true); return Task.CompletedTask; });
             filters[i].AccessibleName = new[] { "All signatures", "Unsigned items", "Pending Windows sync" }[i];
+            filters[i].MinimumSize = new Size(92, 40);
             segments.Controls.Add(filters[i]);
         }
         tools.Controls.Add(segments, 1, 0);
@@ -214,11 +263,12 @@ internal sealed partial class MainWindow
         board.Controls.Add(tools, 0, 1);
 
         for (int i = 0; i < cards.ColumnCount; i++) cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / cards.ColumnCount));
+        WorkspaceTheme.DarkenScrollbars(pages);
         pages.Controls.Add(cards);
         board.Controls.Add(pages, 0, 2);
         var paging = WorkFlow();
-        previousPage = Button(T("上一页", "Previous page"), () => { page--; Populate(); return Task.CompletedTask; });
-        nextPage = Button(T("下一页", "Next page"), () => { page++; Populate(); return Task.CompletedTask; });
+        previousPage = Button(T("上一页", "Previous page"), () => { page--; Populate(animate: true); return Task.CompletedTask; });
+        nextPage = Button(T("下一页", "Next page"), () => { page++; Populate(animate: true); return Task.CompletedTask; });
         paging.Controls.AddRange([previousPage, pageText, nextPage]);
         board.Controls.Add(paging, 0, 3);
 
@@ -276,12 +326,23 @@ internal sealed partial class MainWindow
         return shell;
     }
 
+    private static string KindLabel(string name)
+    {
+        string extension = Path.GetExtension(name).TrimStart('.');
+        return extension.Length is > 0 and <= 4 ? extension.ToUpperInvariant() : "FILE";
+    }
+
     private static FlowLayoutPanel WorkFlow() => new()
         { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty };
 
-    private Label WorkLabel(string text, float size, bool bold) => new() { Text = text, Dock = DockStyle.Fill, AutoSize = true,
-        AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty,
-        Font = new Font(Font.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular) };
+    private Label WorkLabel(string text, float size, bool bold)
+    {
+        var font = new Font(Font.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular);
+        var label = new Label { Text = text, Dock = DockStyle.Fill, AutoSize = true,
+            AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty, Font = font };
+        label.Disposed += (_, _) => font.Dispose();
+        return label;
+    }
 
     private void FillPlaces()
     {
@@ -289,8 +350,10 @@ internal sealed partial class MainWindow
         places.Items.Clear();
         void Add(string text, Func<Task> action, bool enabled = true, string? path = null)
         {
-            var item = new ToolStripMenuItem(text.Replace("&", "&&")) { ToolTipText = path, Enabled = enabled,
-                Checked = path != null && SamePath(path, currentDirectory) };
+            var item = WorkMenuItem(text);
+            item.ToolTipText = path;
+            item.Enabled = enabled;
+            item.Checked = path != null && SamePath(path, currentDirectory);
             item.Click += async (_, _) =>
             {
                 await Task.Yield();
@@ -306,7 +369,7 @@ internal sealed partial class MainWindow
         Add(T("添加常用位置…", "Add a library…"), AddRoot, idle);
         Add(T("上一级", "Parent folder"), NavigateUp, idle && Directory.GetParent(currentDirectory) != null);
         Add(T("在资源管理器中打开", "Open in Explorer"), () => { Process.Start(new ProcessStartInfo(currentDirectory) { UseShellExecute = true }); return Task.CompletedTask; }, idle);
-        places.Items.Add(new ToolStripSeparator());
+        places.Items.Add(WorkMenuSeparator());
         foreach (string path in new[] { currentDirectory, desktopDirectory }.Concat(libraryRoots).Concat(recentDirectories).Distinct(StringComparer.OrdinalIgnoreCase))
             Add(path == currentDirectory || SamePath(path, desktopDirectory) ? FolderName(path) : path,
                 () => NavigateTo(path), idle, path);
@@ -315,18 +378,18 @@ internal sealed partial class MainWindow
 
     private void AddMenuAction(ContextMenuStrip menu, string text, Func<Task> action)
     {
-        menu.Items.Add(text, null, async (_, _) =>
+        menu.Items.Add(WorkMenuItem(text, async (_, _) =>
         {
             await Task.Yield();
             try { await action(); }
             catch (Exception ex) { Report(ex.Message, true); }
-        });
+        }));
     }
 
     private async Task EnterLocation()
     {
         if (busy || navigating) return;
-        using var dialog = new Form { Text = T("打开位置", "Open location"), ClientSize = new Size(540, 182),
+        using var dialog = new Form { Text = T("打开位置", "Open location"), ClientSize = new Size(560, 200),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
             Font = Font, Padding = new Padding(18) };
         var input = new TextBox { Text = currentDirectory, AccessibleName = "Folder path" };
@@ -335,7 +398,7 @@ internal sealed partial class MainWindow
         var buttons = WorkFlow();
         buttons.Dock = DockStyle.Bottom; buttons.FlowDirection = FlowDirection.RightToLeft;
         buttons.Controls.AddRange([open, cancel]);
-        var frame = InputFrame(input, 42);
+        var frame = InputFrame(input, 46);
         var panel = WorkGrid();
         AddRow(panel, DialogHeading(dialog, T("打开位置", "Open location"),
             T("输入要浏览的文件夹路径。", "Enter the folder path you want to browse.")), 9);
@@ -394,17 +457,18 @@ internal sealed partial class MainWindow
                 string path = EntryPath(entry);
                 string name = ReadString(entry, "name") ?? Path.GetFileName(path);
                 string title = DisplayTitle(entry);
-                string type = ReadString(entry, "kind") == "directory" ? "DIR" : Path.GetExtension(name).TrimStart('.').ToUpperInvariant();
+                string type = ReadString(entry, "kind") == "directory" ? "DIR" : KindLabel(name);
                 bool syncedToWindows = state == T("已同步 Windows", "Synced to Windows");
                 var card = new SignatureTile(string.IsNullOrWhiteSpace(title) ? name : title, name, type, state,
                     syncedToWindows ? WorkMint : state == pending ? WorkCoral : WorkMuted, syncedToWindows);
-                card.Height = LogicalToDeviceUnits(102);
+                card.Height = LogicalToDeviceUnits(WorkbenchPalette.Minimal ? 94 : 102);
                 bool signed = HasSignatureRecord(entry);
                 card.Selectable = batchMode && !signed;
                 card.Selected = card.Selectable && selectedPaths.Contains(path);
                 int column = cards.Controls.Count % cards.ColumnCount;
                 int gap = LogicalToDeviceUnits(7);
-                card.Margin = new Padding(column * gap, 0, (cards.ColumnCount - 1 - column) * gap, LogicalToDeviceUnits(16));
+                card.Margin = new Padding(column * gap, 0, (cards.ColumnCount - 1 - column) * gap,
+                    LogicalToDeviceUnits(WorkbenchPalette.Minimal ? 12 : 16));
                 card.Click += async (_, _) =>
                 {
                     if (busy || navigating) return;
@@ -425,6 +489,7 @@ internal sealed partial class MainWindow
                 };
                 int index = cards.Controls.Count;
                 cards.Controls.Add(card, index % cards.ColumnCount, index / cards.ColumnCount);
+                if (animate) card.AnimateIn(index);
                 hints.SetToolTip(card, $"{name}\n{state}");
             }
             if (cards.Controls.Count == 0)
@@ -515,7 +580,7 @@ internal sealed partial class MainWindow
     private (bool Saved, string[] SyncIds) ReviewBatch(string dir, JsonElement[] results, bool willRegisterRoot)
     {
         string title = T("预览批量签名", "Review batch signatures");
-        using var dialog = new Form { Text = title, ClientSize = new Size(680, 470), MinimumSize = new Size(520, 300),
+        using var dialog = new Form { Text = title, ClientSize = new Size(720, 500), MinimumSize = new Size(560, 320),
             StartPosition = FormStartPosition.CenterParent, Font = Font, Padding = new Padding(18) };
         var layout = WorkGrid();
         AddRow(layout, DialogHeading(dialog, title, T("按真实名称核对并编辑每项签名。", "Check the real names and edit each signature.")));
@@ -543,7 +608,7 @@ internal sealed partial class MainWindow
             {
                 var input = new TextBox { Text = ReadString(item, "signature"), AccessibleName = $"Signature: {name}" };
                 inputs.Add(input);
-                rows.Controls.Add(InputFrame(input, 36), 1, index + 1);
+                rows.Controls.Add(InputFrame(input, 40), 1, index + 1);
             }
             string action = !editable ? T("跳过 · ", "Skipped · ") + ReadString(item, "reason") :
                 syncPaths.Contains(EntryPath(item)) ? T("可同步到 Windows", "Windows sync available") : T("仅保存签名", "Save only");
@@ -652,12 +717,12 @@ internal sealed partial class MainWindow
                 .Select(item => item.GetProperty("host")).ToArray();
             connect.Text = linked.Length switch
             {
-                0 => T("连接 AI", "Connect AI"),
-                1 => "●  " + ReadString(linked[0], "name") + (ReadString(linked[0], "mode") == "tool-call" ? " · MCP" : T(" · 已配对", " · Paired")),
-                _ => T($"AI · 已配对 {linked.Length}", $"AI · {linked.Length} paired")
+                0 => T("MCP 配置", "MCP setup"),
+                1 => "●  " + ReadString(linked[0], "name") + (ReadString(linked[0], "mode") == "tool-call" ? " · MCP" : T(" · 已配置", " · Configured")),
+                _ => T($"MCP · 已配置 {linked.Length}", $"MCP · {linked.Length} configured")
             };
-            hints.SetToolTip(connect, T("显示已核对的宿主配置。工具是否可用，以宿主实际调用为准。",
-                "Shows checked host configuration. Verify tool use in the host."));
+            hints.SetToolTip(connect, T("显示已写入的宿主 MCP 配置。工具是否可用，以宿主实际调用为准。",
+                "Shows written host MCP configuration. Verify tool use in the host."));
         }
         catch (Exception ex) { if (!IsDisposed) hints.SetToolTip(connect, ex.Message); }
         finally { checkingHosts = false; }

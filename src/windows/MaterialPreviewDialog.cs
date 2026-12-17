@@ -7,8 +7,8 @@ internal sealed class MaterialPreviewDialog : Form
     private readonly Controller controller;
     private readonly string target;
     private readonly TextBox preview = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-        ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f) };
-    private readonly CheckBox consent = new() { Text = "我已检查上方材料，同意复制到剪贴板，再手动粘贴给 AI。", AutoSize = true };
+        ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9.5f) };
+    private readonly WorkCheckBox consent = new() { Text = "我已检查上方材料，同意复制到剪贴板，再手动粘贴给 AI。" };
     private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill, ForeColor = WorkbenchPalette.WorkMuted };
     private readonly WorkButton includeBody = new() { Text = "预览所选文件正文", AutoSize = true };
     private readonly WorkButton copy = new() { Text = "复制已审核材料", AutoSize = true, Enabled = false };
@@ -22,18 +22,20 @@ internal sealed class MaterialPreviewDialog : Form
     {
         this.controller = controller; this.target = target;
         Text = "AI 签名建议素材预览";
-        Size = new Size(850, 610); MinimumSize = new Size(650, 420);
+        Size = new Size(910, 650); MinimumSize = new Size(700, 460);
         StartPosition = FormStartPosition.CenterParent; Font = new Font("Microsoft YaHei UI", 9.5f);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 3 };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.Controls.Add(WorkspaceTheme.DialogHeading(this, "签名素材预览",
             "默认使用名称、类型、目录关系和项目说明。确认后可复制给 AI。"), 0, 0);
-        layout.Controls.Add(preview, 0, 1);
+        var previewFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = WorkbenchPalette.WorkLine };
+        previewFrame.Controls.Add(preview);
+        layout.Controls.Add(previewFrame, 0, 1);
         var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 3 };
         footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         footer.RowStyles.Add(new RowStyle(SizeType.AutoSize)); footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 4, 0, 4) };
         controls.Controls.AddRange([includeBody, copy, close]);
         close.Click += (_, _) => Close();
         footer.Controls.Add(consent, 0, 0); footer.Controls.Add(controls, 0, 1); footer.Controls.Add(status, 0, 2);
@@ -93,7 +95,7 @@ internal sealed class MaterialPreviewDialog : Form
                 example + "\r\n\r\n已审核材料：\r\n" + preview.Text;
             Clipboard.SetText(payload);
             status.ForeColor = WorkbenchPalette.WorkMint;
-            status.Text = "已复制。粘贴给 AI 后，请到「审核候选签名」核对返回的 JSON。";
+            status.Text = "已复制。粘贴给 AI 后，请到右上角「⋯」→「审核候选签名」核对返回的 JSON。";
         }
         catch (Exception ex) { status.ForeColor = WorkbenchPalette.WorkError; status.Text = "复制失败：" + ex.Message; }
     }

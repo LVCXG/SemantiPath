@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -14,6 +14,8 @@ internal sealed class Preferences
     public string? Lang { get; set; } = "zh";
     public bool DisplayOn { get; set; }
     public string UiLanguage { get; set; } = "zh";
+    public string UiTheme { get; set; } = "game";
+    public bool ReduceMotion { get; set; }
     public List<string> DisplayIds { get; set; } = [];
     public string? LastDirectory { get; set; }
     public List<string> ActiveDirectories { get; set; } = [];
@@ -336,8 +338,8 @@ internal sealed class Controller : IDisposable
                 default:
                     if (!local && method == "propose" && args.TryGetProperty("includeContentPaths", out _))
                         throw new IOException("正文预览只能从 SemantiPath 界面打开。");
-                    if (!new[] { "find", "resolve", "route", "verify", "list", "browse", "context", "capabilities", "probe", "adapt", "adaptApply", "snapshot", "sign", "propose", "init", "sync", "rebind", "scan", "bulkSign",
-                        "hosts", "hostStatuses", "hostPreview", "hostInstall", "hostRemove", "doctor", "activity", "activityClear" }.Contains(method) &&
+                    if (!new[] { "find", "resolve", "route", "plan", "describe", "preflight", "verify", "list", "browse", "context", "capabilities", "probe", "adapt", "adaptApply", "snapshot", "sign", "propose", "init", "sync", "rebind", "scan", "bulkSign",
+                        "hosts", "hostStatuses", "hostPreview", "hostInstall", "hostRemove", "hostConfigFormat", "hostInstructionStatus", "hostInstructionPreview", "doctor", "activity", "activityClear" }.Contains(method) &&
                         !(local && method is ("candidatePreview" or "candidateImport")))
                         throw new IOException("Unknown controller method: " + method);
                     if (method == "rebind")
@@ -379,7 +381,7 @@ internal sealed class Controller : IDisposable
                     break;
             }
             if (!ShuttingDown && method is not ("status" or "show" or "workspace" or "browse" or "snapshot" or "list" or "find" or
-                "resolve" or "route" or "verify" or "context" or "capabilities" or "probe" or "adapt" or "adaptApply" or "propose" or "hosts" or "hostStatuses" or "hostPreview" or
+                "resolve" or "route" or "plan" or "describe" or "preflight" or "verify" or "context" or "capabilities" or "probe" or "adapt" or "adaptApply" or "propose" or "hosts" or "hostStatuses" or "hostPreview" or
                 "hostInstall" or "hostRemove" or "candidatePreview")) Changed?.Invoke();
             return result;
         }
@@ -402,6 +404,13 @@ internal sealed class Controller : IDisposable
         return updated;
     }
     private void SaveSettings() => AppPaths.WriteJson(Path.Combine(AppPaths.Data, "tray.json"), Settings);
+
+    internal void SaveUiPreferences(string theme, bool reduceMotion)
+    {
+        Settings.UiTheme = UiThemes.Normalize(theme);
+        Settings.ReduceMotion = reduceMotion;
+        SaveSettings();
+    }
 
     private void PauseWatching()
     {

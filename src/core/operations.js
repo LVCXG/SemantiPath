@@ -9,7 +9,8 @@ import { inside, insidePhysical, physicalPath, resolveWorkspacePath } from "../a
 import { syncRoots } from "./sync.js";
 import { context } from "./mount.js";
 import { adaptHarness, applyHarnessAdaptation } from "./adapt.js";
-import { discoverHosts, hostStatuses, installHost, previewHost, removeHost } from "../adapters/host-manager.js";
+import { discoverHosts, hostStatuses, installHost, previewHost, removeHost, hostConfigFormat } from "../adapters/host-manager.js";
+import { injectInstruction, removeInstruction, instructionStatus, previewInstruction } from "./instructions.js";
 import { probeHarnesses } from "../adapters/harness-probe.js";
 import { fileIdentity, identityMatches } from "./identity.js";
 import { displayText, isLanguageTag, normalizeLanguageTag, searchKey, CONTROL_CHARS } from "./text.js";
@@ -17,8 +18,34 @@ import { appendActivity, readActivity, clearActivity } from "./activity.js";
 import { doctor } from "./doctor.js";
 
 const VERIFY_SCHEMA = "semantipath.verify.v1";
+const PLAN_SCHEMA = "semantipath.plan.v1";
+const DESCRIBE_SCHEMA = "semantipath.describe.v1";
+const PREFLIGHT_SCHEMA = "semantipath.preflight.v1";
+const PREFLIGHT_BOUNDARY = "目标核对（只读）：核对目标身份与已注册范围，不是安全沙箱，不拦截执行层错误。";
+const EARLY_BLOCK = Symbol("earlyBlock");
 const isInternalName = name => /^(?:desktop\.ini|\.alias\.json(?:\.v0-backup)?|\.\.alias\.json\.[a-f0-9-]{36}\.tmp)$/i.test(name);
 const MAX_PURPOSE = 200;
+// Pairing consent is bound to a preview generated in this controller session.
+// A deterministic planId alone is not enough: an old value must never reopen a
+// write after the session or configuration has moved on.
+const PREVIEW_SESSION_TTL_MS = 10 * 60 * 1000;
+const previewSessions = new Map();
+
+function rememberHostPreview(id, result) {
+  if (typeof id === "string" && result?.planId)
+    previewSessions.set(id, { planId: result.planId, at: Date.now() });
+}
+
+function assertHostPreview(id, previewId) {
+  const session = typeof id === "string" ? previewSessions.get(id) : null;
+  if (!session || session.planId !== previewId || Date.now() - session.at > PREVIEW_SESSION_TTL_MS)
+    throw new Error("A current preview from this session is required before pairing.");
+}
+
+function hostInstructionState(id, options) {
+  try { return instructionStatus(id, options); }
+  catch (error) { return { id, present: false, file: null, action: "error", error: error.message }; }
+}
 
 /**
  * A bad limit must fail loudly. Silently clamping turns a uniquely resolved route
@@ -87,6 +114,192 @@ function refreshDirectory(dir) {
   current.entries = current.entries.filter(entry => entry.dir.toLowerCase() !== dir.toLowerCase()).concat(listEntries(dir));
 }
 
+function readScopedRoute(args, method, roots) {
+  const text = displayText(args.text ?? args.query);
+  const parts = text.split(/[\\/]/).map(part => part.trim());
+  const qualified = parts.length > 1;
+  const blocked = status => {
+    const result = method === "resolve" ? { status, matches: [] } :
+      { schemaVersion: ROUTE_SCHEMA, status, text, matches: [], proof: null };
+    result[EARLY_BLOCK] = true;
+    return result;
+  };
+  let query = text, entries, scopeDir = args.dir;
+  if (qualified && !scopeDir) {
+    // Infer the registered root only when the leading virtual directory is unique.
+    const segment = searchKey(virtualPathPart(parts[0]));
+    const candidates = [...new Map(snapshot(true).entries.filter(entry =>
+      entry.kind === "directory" && segment &&
+      logicalNames(entry).some(name => searchKey(name) === segment) &&
+      entryPathState(entry.path, entry) === "valid" &&
+      roots.some(root => inside(path.resolve(root), path.resolve(entry.path)))
+    ).map(entry => [entry.path, entry])).values()];
+    if (candidates.length > 1) return blocked("ambiguous");
+    if (candidates.length === 1) scopeDir = roots.find(root => inside(path.resolve(root), path.resolve(candidates[0].path)));
+  }
+  if (scopeDir) {
+    const scope = fs.realpathSync(scopeDir);
+    if (!roots.some(root => inside(path.resolve(root), scope))) throw new Error("查询目录不在已注册范围内");
+    if (qualified) {
+      if (parts.some(part => !part || /^\.{1,2}$|:/.test(part))) throw new Error("请输入目录内的相对虚拟路径");
+      query = parts.pop();
+      // Prefer the exact first segment. A missing deeper segment must not redirect to another tree.
+      let parent = resolveWorkspacePath(scope, parts[0], true);
+      while (!args.literal && parent.status === "not_found") {
+        const next = virtualPathPart(parts[0]);
+        if (!next || next === parts[0] || /^\.{1,2}$|:/.test(next)) break;
+        parts[0] = next;
+        parent = resolveWorkspacePath(scope, next, true);
+      }
+      if (parts.length > 1 && ["mapped", "unchanged"].includes(parent.status))
+        parent = resolveWorkspacePath(scope, parts.join(path.sep), true);
+      if (["not_found", "not_directory"].includes(parent.status)) return blocked("not_found");
+      if (["ambiguous", "stale"].includes(parent.status)) return blocked(parent.status);
+      if (!["mapped", "unchanged"].includes(parent.status)) throw new Error("无法确定虚拟路径的父目录: " + parent.status);
+      const directory = fs.realpathSync(path.resolve(scope, parent.path));
+      if (!inside(scope, directory)) throw new Error("父目录超出查询范围");
+      if (!fs.statSync(directory).isDirectory()) return blocked("not_found");
+      entries = listEntries(directory);
+    } else entries = collectEntries([scope]);
+    entries = entries.filter(entry => !entry.exists || inside(scope, fs.realpathSync(entry.path)));
+  } else entries = snapshot().entries;
+  return method === "resolve" ? resolveQuery(entries, query) :
+    { ...routeExpression(entries, query, boundedLimit(args.limit), qualified), text };
+}
+
+function describePath(args, roots) {
+  if (typeof args.path !== "string" || !args.path.trim()) throw new Error("path 不能为空");
+  if (!path.isAbsolute(args.path) || args.path.startsWith("\\\\")) throw new Error("path 必须是本地绝对路径");
+  const target = physicalPath(args.path);
+  if (!roots.some(root => insidePhysical(root, target))) throw new Error("路径不在已注册范围内");
+  const parent = path.dirname(target);
+  // Never read a manifest from a parent outside the registered scope.
+  if (!roots.some(root => insidePhysical(root, parent)))
+    return { schemaVersion: DESCRIBE_SCHEMA, path: target, signed: false };
+  if (isInternalName(path.basename(target)))
+    return { schemaVersion: DESCRIBE_SCHEMA, path: target, signed: false };
+  const entry = readEntry(parent, path.basename(target));
+  if (!entry) return { schemaVersion: DESCRIBE_SCHEMA, path: target, signed: false };
+  const pathState = entryPathState(entry.path, entry);
+  let kind = entry.kind;
+  if (!kind) {
+    try { kind = fs.statSync(target).isDirectory() ? "directory" : "file"; }
+    catch { kind = "file"; }
+  }
+  return { schemaVersion: DESCRIBE_SCHEMA, path: target, signed: true,
+    id: entry.id || null, signature: entry.signature || "",
+    titles: entry.titles || {}, ...(entry.purpose ? { purpose: entry.purpose } : {}),
+    aliases: entry.aliases || [], kind, pathState };
+}
+
+function preflightResolved(entry, target) {
+  let kind = entry.kind;
+  if (!kind) {
+    try { kind = fs.statSync(target).isDirectory() ? "directory" : "file"; }
+    catch { kind = "file"; }
+  }
+  return {
+    path: target, id: entry.id || null, name: path.basename(target),
+    signature: entry.signature || "", titles: entry.titles || {}, aliases: entry.aliases || [],
+    ...(entry.purpose ? { purpose: entry.purpose } : {}), kind, pathState: "valid",
+  };
+}
+
+/**
+ * Optional read-only target check. It verifies uniqueness, identity and scope and
+ * never performs the planned action. It is not a sandbox: execution-layer errors
+ * and process-level mistakes are outside its reach.
+ */
+function preflight(args, roots) {
+  const actions = new Set(["read", "write", "delete", "rename"]);
+  if (!actions.has(args.action)) throw new Error("action 须为 read、write、delete 或 rename");
+  if (typeof args.target !== "string" || !displayText(args.target)) throw new Error("target 不能为空");
+  const target = displayText(args.target);
+  let intent;
+  if (args.intent !== undefined) {
+    if (typeof args.intent !== "string") throw new Error("intent 必须是单行文本");
+    intent = displayText(args.intent);
+    if (CONTROL_CHARS.test(intent)) throw new Error("intent 必须是单行文本");
+    if (intent.length > 300) throw new Error("intent 不能超过 300 字符");
+  }
+  if (args.dir !== undefined && (typeof args.dir !== "string" || !args.dir.trim())) throw new Error("dir 不能为空");
+  const base = { schemaVersion: PREFLIGHT_SCHEMA, action: args.action, target,
+    ...(intent ? { intent } : {}) };
+  const finish = (verdict, reasons, extra = {}) => {
+    const result = { ...base, verdict, reasons, ...extra, boundary: PREFLIGHT_BOUNDARY };
+    appendActivity({ op: "preflight", caller: args.caller, text: target, status: verdict,
+      path: result.resolved?.path });
+    return result;
+  };
+  const block = (reasons, extra) => finish("block", reasons, extra);
+
+  let scope = null;
+  if (args.dir !== undefined) {
+    let real = null;
+    try {
+      const dir = path.resolve(args.dir);
+      real = fs.realpathSync(dir);
+      if (!fs.statSync(real).isDirectory()) real = null;
+    } catch { real = null; }
+    if (!real || !roots.some(root => insidePhysical(root, real)))
+      return block(["查询范围不在已注册范围内"]);
+    scope = real;
+  }
+  const within = candidate => roots.some(root => insidePhysical(root, candidate)) &&
+    (!scope || insidePhysical(scope, candidate));
+
+  if (path.isAbsolute(target)) {
+    if (target.startsWith("\\\\")) return block(["目标不在已注册范围内"]);
+    let resolved;
+    try { resolved = physicalPath(target); }
+    catch { return block(["目标不在已注册范围内"]); }
+    if (!within(resolved)) return block(["目标不在已注册范围内"]);
+    if (!fs.existsSync(resolved)) return block(["目标不存在"]);
+    const name = path.basename(resolved), parent = path.dirname(resolved);
+    if (isInternalName(name)) return block(["目标不是可签名的普通文件或文件夹"]);
+    let entry = null, manifestError = null;
+    try { entry = readEntry(parent, name); }
+    catch (error) { manifestError = error.message; }
+    if (manifestError) return block(["签名清单无法读取: " + manifestError]);
+    if (!entry) return block(["目标未签名，无法核对身份"]);
+    const state = entryPathState(resolved, entry);
+    if (state === "stale") return block(["目标身份已变化，签名已过期"]);
+    if (state === "missing") return block(["目标不存在"]);
+    if (state === "unverified") return block(["目标缺少已核验的文件身份"]);
+    const proof = { schemaVersion: VERIFY_SCHEMA, id: entry.id || null, path: resolved,
+      realName: name, matchedName: name, identity: entry.identity, pathState: "valid" };
+    const checked = verifyProof(proof, roots);
+    if (!checked.verified) return block(checked.reasons);
+    return finish("allow", [], { resolved: { ...preflightResolved(entry, resolved),
+      matchedBy: "path", matchedName: name, proof } });
+  }
+
+  let route;
+  try { route = readScopedRoute({ text: target, dir: scope ?? undefined, limit: 10 }, "route", roots); }
+  catch (error) {
+    if (/已注册范围/.test(error.message)) return block(["目标不在已注册范围内"]);
+    throw error;
+  }
+  if (route.status === "resolved") {
+    const checked = verifyProof(route.proof, roots);
+    if (!checked.verified) return block(checked.reasons);
+    const match = route.matches[0];
+    const entry = readEntry(path.dirname(route.proof.path), path.basename(route.proof.path));
+    if (!entry) return block(["当前签名记录不存在"]);
+    return finish("allow", [], { resolved: { ...preflightResolved(entry, route.proof.path),
+      matchedBy: match.matchedBy, matchedName: match.matchedName, proof: route.proof } });
+  }
+  if (route.status === "ambiguous") {
+    const candidates = route.matches.map(match => ({
+      path: match.path, name: match.name, signature: match.signature || "",
+      titles: match.titles || {}, pathState: match.pathState,
+    }));
+    return block(["目标存在歧义：存在多个匹配候选"], candidates.length ? { candidates } : undefined);
+  }
+  if (route.status === "stale") return block(["签名已过期或目标身份已变化"]);
+  return block(["未找到匹配的目标"]);
+}
+
 export function execute(method, args = {}) {
   const roots = loadConfig().roots;
   switch (method) {
@@ -103,62 +316,40 @@ export function execute(method, args = {}) {
     }
     case "activity": return { entries: readActivity(args.tail ?? 20) };
     case "activityClear": return { ok: clearActivity() };
-    case "doctor": return doctor(args.dir);
+    case "doctor": return doctor(args.dir, { scan: args.scan === true, limit: args.limit === undefined ? undefined : Number(args.limit) });
     case "resolve":
     case "route": {
-      const text = displayText(args.text ?? args.query);
-      const parts = text.split(/[\\/]/).map(part => part.trim());
-      const qualified = parts.length > 1;
-      const blocked = status => method === "resolve" ? { status, matches: [] } :
-        { schemaVersion: ROUTE_SCHEMA, status, text, matches: [], proof: null };
-      let query = text, entries, scopeDir = args.dir;
-      if (qualified && !scopeDir) {
-        // Infer the registered root only when the leading virtual directory is unique.
-        const segment = searchKey(virtualPathPart(parts[0]));
-        const candidates = [...new Map(snapshot(true).entries.filter(entry =>
-          entry.kind === "directory" && segment &&
-          logicalNames(entry).some(name => searchKey(name) === segment) &&
-          entryPathState(entry.path, entry) === "valid" &&
-          roots.some(root => inside(path.resolve(root), path.resolve(entry.path)))
-        ).map(entry => [entry.path, entry])).values()];
-        if (candidates.length > 1) return blocked("ambiguous");
-        if (candidates.length === 1) scopeDir = roots.find(root => inside(path.resolve(root), path.resolve(candidates[0].path)));
-      }
-      if (scopeDir) {
-        const scope = fs.realpathSync(scopeDir);
-        if (!roots.some(root => inside(path.resolve(root), scope))) throw new Error("查询目录不在已注册范围内");
-        if (qualified) {
-          if (parts.some(part => !part || /^\.{1,2}$|:/.test(part))) throw new Error("请输入目录内的相对虚拟路径");
-          query = parts.pop();
-          // Prefer the exact first segment. A missing deeper segment must not redirect to another tree.
-          let parent = resolveWorkspacePath(scope, parts[0], true);
-          while (!args.literal && parent.status === "not_found") {
-            const next = virtualPathPart(parts[0]);
-            if (!next || next === parts[0] || /^\.{1,2}$|:/.test(next)) break;
-            parts[0] = next;
-            parent = resolveWorkspacePath(scope, next, true);
-          }
-          if (parts.length > 1 && ["mapped", "unchanged"].includes(parent.status))
-            parent = resolveWorkspacePath(scope, parts.join(path.sep), true);
-          if (["not_found", "not_directory"].includes(parent.status)) return blocked("not_found");
-          if (["ambiguous", "stale"].includes(parent.status)) return blocked(parent.status);
-          if (!["mapped", "unchanged"].includes(parent.status)) throw new Error("无法确定虚拟路径的父目录: " + parent.status);
-          const directory = fs.realpathSync(path.resolve(scope, parent.path));
-          if (!inside(scope, directory)) throw new Error("父目录超出查询范围");
-          if (!fs.statSync(directory).isDirectory()) return blocked("not_found");
-          entries = listEntries(directory);
-        } else entries = collectEntries([scope]);
-        entries = entries.filter(entry => !entry.exists || inside(scope, fs.realpathSync(entry.path)));
-      } else entries = snapshot().entries;
-      if (method === "resolve" || method === "route") {
-        const result = method === "resolve" ? resolveQuery(entries, query) :
-          { ...routeExpression(entries, query, boundedLimit(args.limit), qualified), text };
+      const result = readScopedRoute(args, method, roots);
+      if (!result[EARLY_BLOCK]) {
+        const text = displayText(args.text ?? args.query);
         appendActivity({ op: method, caller: args.caller, text,
           status: result.status, path: result.proof?.path ?? result.matches?.[0]?.path });
-        return result;
       }
-      return { ...routeExpression(entries, query, boundedLimit(args.limit), qualified), text };
+      return result;
     }
+    case "plan": {
+      const refs = args.refs;
+      if (!Array.isArray(refs) || refs.length < 1 || refs.length > 20)
+        throw new Error("refs 须为 1–20 项的数组");
+      if (args.dir !== undefined && (typeof args.dir !== "string" || !args.dir.trim()))
+        throw new Error("dir 不能为空");
+      const items = [];
+      for (let index = 0; index < refs.length; index++) {
+        const ref = refs[index];
+        if (!ref || typeof ref !== "object" || typeof ref.text !== "string" || !ref.text.trim())
+          throw new Error(`refs[${index}].text 不能为空`);
+        if (ref.dir !== undefined && (typeof ref.dir !== "string" || !ref.dir.trim()))
+          throw new Error(`refs[${index}].dir 不能为空`);
+        const text = displayText(ref.text);
+        const result = readScopedRoute({ text, dir: ref.dir ?? args.dir, limit: 10 }, "route", roots);
+        items.push({ index, text, status: result.status, matches: result.matches, proof: result.proof });
+        appendActivity({ op: "plan", caller: args.caller, text,
+          status: result.status, path: result.proof?.path ?? result.matches?.[0]?.path });
+      }
+      return { schemaVersion: PLAN_SCHEMA, items };
+    }
+    case "describe": return describePath(args, roots);
+    case "preflight": return preflight(args, roots);
     case "list": return args.dir ? { dir: path.resolve(args.dir), entries: listEntries(args.dir) } :
       { roots, totalSignatures: snapshot().entries.length };
     case "browse": {
@@ -190,7 +381,7 @@ export function execute(method, args = {}) {
       }
       return { dir, roots, entries, folder, folderError };
     }
-    case "context": return context(args.dir);
+    case "context": return context(args.dir, { depth: args.depth === undefined ? 0 : Number(args.depth) });
     case "probe": return probeHarnesses({ dir: args.dir || process.cwd(), refresh: args.refresh === true });
     case "adapt": return adaptHarness(args.dir || process.cwd(), { refresh: args.refresh === true });
     case "adaptApply": return applyHarnessAdaptation(args.dir || process.cwd(), { refresh: args.refresh === true });
@@ -210,10 +401,50 @@ export function execute(method, args = {}) {
       };
     }
     case "hosts": return { hosts: discoverHosts() };
-    case "hostStatuses": return { hosts: hostStatuses({ refresh: args.refresh === true }) };
-    case "hostPreview": return previewHost(args.id, { lookupRoot: args.lookupRoot });
-    case "hostInstall": return installHost(args.id, { previewId: args.previewId, lookupRoot: args.lookupRoot });
-    case "hostRemove": return removeHost(args.id);
+    case "hostStatuses": {
+      const rows = hostStatuses({ refresh: args.refresh === true });
+      return { hosts: rows.map(row => ({ ...row, instruction: hostInstructionState(row.host.id, args.options || {}) })) };
+    }
+    case "hostPreview": {
+      const result = previewHost(args.id, { ...(args.options || {}), lookupRoot: args.lookupRoot ?? args.options?.lookupRoot });
+      if (args.caller === "mcp") rememberHostPreview(args.id, result);
+      return result;
+    }
+    case "hostInstall": {
+      // MCP exposes the proof as planId; the desktop/CLI path calls it previewId.
+      // Normalize once here so both callers share the same session-bound check.
+      const previewId = args.previewId ?? args.planId;
+      // MCP tools are the only callers that must prove a same-session preview;
+      // the CLI and desktop controller manage their own consent flow.
+      if (args.caller === "mcp") assertHostPreview(args.id, previewId);
+      const result = installHost(args.id, { ...(args.options || {}), previewId,
+        lookupRoot: args.lookupRoot ?? args.options?.lookupRoot });
+      if (result.ok && args.caller === "mcp") previewSessions.delete(args.id);
+      if (result.ok) {
+        try { result.instruction = injectInstruction(args.id, args.options || {}); }
+        catch (error) {
+          result.instruction = { id: args.id, action: "error", error: error.message };
+          result.warnings = [...(result.warnings || []),
+            "MCP 配置已写入或已就绪，但全局指令注入失败：" + error.message + "。模型可能不会自动调用 sp_resolve，请检查宿主指令文件。"];
+        }
+      }
+      return result;
+    }
+    case "hostRemove": {
+      const result = removeHost(args.id, args.options || {});
+      if (result.ok) {
+        try { result.instruction = removeInstruction(args.id, args.options || {}); }
+        catch (error) {
+          result.instruction = { id: args.id, action: "error", error: error.message };
+          result.warnings = [...(result.warnings || []),
+            "MCP 配置已移除或不存在，但全局指令未撤销：" + error.message + "。请检查宿主指令文件。"];
+        }
+      }
+      return result;
+    }
+    case "hostConfigFormat": return hostConfigFormat(args.id);
+    case "hostInstructionStatus": return hostInstructionState(args.id, args.options || {});
+    case "hostInstructionPreview": return previewInstruction(args.id);
     case "candidatePreview": return previewCandidates(args.document);
     case "candidateImport": {
       const result = importCandidates(args.document, args.selectedKeys);

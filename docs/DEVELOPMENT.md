@@ -17,10 +17,11 @@ npm ci
 ## 结构
 
 - C# WinForms 控制进程负责窗口、托盘、当前用户命名管道、原生显示和恢复。
-- Node 工作进程按首次查询需求启动，负责签名、扫描、索引、对象解析；空闲约一分钟后释放，下次查询再启动。
+- Node 工作进程按首次查询需求启动，负责签名、扫描、索引、对象解析；空闲 20 秒后释放（空闲定时器为一次性，不周期唤醒进程），下次查询再启动。
 - GUI、已安装 CLI 和 MCP 共用控制进程；管道只允许当前用户访问，控制进程串行处理请求。
 - 无窗口启动使用 ApplicationContext，首次显示主窗口才分配 Form；状态查询不会在退出后重新启动应用。查询复用内存索引，文件系统变化只触发去抖同步，绝不自动重新应用 Shell 名称。
 - 主窗口是直接子项文件夹浏览器；保存签名只写 .alias.json，应用和恢复必须由用户明确选择当前文件夹。
+- 界面风格由 `src/windows/UiTheme.cs` 的语义 token 表驱动，`WorkbenchPalette` 只做转发；`WorkbenchVisuals.cs` 按游戏/极简分支绘制控件，`WorkspaceTheme.cs` 统一菜单、输入、标题栏与对话框。切换写入 `tray.json` 的 `uiTheme`/`reduceMotion`，由 `TrayContext` 重建窗口与托盘菜单。
 - .alias.json 原子写入，追加稳定 UUID，文件身份以字符串保存，避免大整数精度丢失。
 - 显示前先写恢复日志，资源字符串存于按内容哈希命名的版本化 DLL；恢复不完整时不得删除资源。
 
@@ -41,7 +42,9 @@ test/desktop-acceptance.mjs 会在真实桌面创建一个专用样本，必须�
 
 test/native/DesktopProbe.cs 同时回读 Shell 名称与真实桌面 UI Automation 名称。资源生成、API 返回和画面观测分别记录。docs/desktop-acceptance.json 为应用完整路径的循环验收证据。
 
-docs/app-*.png 是脱敏后的 UI 截图。test/ui-qa.ps1 默认不覆盖它们；只有设置 SEMANTIPATH_QA_UPDATE_SCREENSHOTS=1 才重新采集，采集后必须人工脱敏本机路径再提交。
+docs/app-*.png 是脱敏后的 UI 截图。test/ui-qa.ps1 默认不覆盖它们；只有设置 SEMANTIPATH_QA_UPDATE_SCREENSHOTS=1 才重新采集。采集时设置 SEMANTIPATH_QA_LIBRARY 指向中性演示目录（例如 `C:\Users\Public\Documents\SemantiPath Demo\library`），截图只出现该演示路径，不出现本机用户名、工作区或 `.artifacts\ui-qa-*` 临时路径；采集后仍应人工核对再提交。docs/theme-*.png 是五套风格的预览，由相同测试样本采集。
+
+test/theme-qa.ps1 使用隔离数据目录启动应用，验证石墨/纸白/雾青切换、应用按钮启用条件、减少动效持久化与主窗口重建后的明暗画面；`-PickerScreenshot` 可导出风格选择器截图。也可用 SEMANTIPATH_UI_THEME 临时指定主题运行完整界面流程。
 
 ## 桌面图标布局
 
@@ -61,7 +64,7 @@ Core sync 默认 write=false。CLI --write、界面内的移动追踪和后台�
 
 命名管道请求：{ "method": "...", "params": { ... } }，每行一个 JSON；响应为 { "result": ... } 或 { "error": { "message": "..." } }。
 
-核心方法：snapshot、find、resolve、route、verify、list、browse、context、capabilities、probe、adapt、adaptApply、sign、propose、init、sync、rebind。`route` 从对话文本严格定位唯一虚拟对象；`verify` 用 proof 二次核验当前签名和身份；`adapt` 只读生成宿主指令适配计划：AGENTS.md 是唯一指令源，其他宿主格式只做 shim；`adaptApply` 显式写入指令文件和 shim。
+核心方法：snapshot、find、resolve、route、plan、describe、preflight、verify、list、browse、context、capabilities、probe、adapt、adaptApply、sign、propose、init、sync、rebind。`route` 从对话文本严格定位唯一虚拟对象；`plan` 批量编译 1–20 个引用；`describe` 从真实路径反查虚拟名；`context` 的 `depth` 1–2 返回最多 200 节点的项目地图；`preflight` 只读核对目标并返回 allow/block（MCP 默认不注册，配置 `features.preflight` 或 `SEMANTIPATH_PREFLIGHT=1` 才注册）；`doctor` 只读健康检查并附带失败查询建议与可选覆盖率；`verify` 用 proof 二次核验当前签名和身份；`adapt` 只读生成宿主指令适配计划：AGENTS.md 是唯一指令源，其他宿主格式只做 shim；`adaptApply` 显式写入指令文件和 shim。
 
 Windows 方法：show、status、applyFolder、restoreFolder、restore、language、autostart、shutdown。旧 on/off 仅保留内部兼容，不作为 0.6 CLI 入口。
 

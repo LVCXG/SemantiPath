@@ -57,6 +57,30 @@ function rotate(file) {
   }
 }
 
+/**
+ * Read the current log plus rotated archives for read-only aggregation.
+ * Corrupt lines, missing archives and unreadable files are skipped, never thrown.
+ */
+export function readAllActivity() {
+  const file = logPath();
+  const files = [];
+  for (let index = KEEP; index >= 1; index--) files.push(`${file}.${index}`);
+  files.push(file);
+  const entries = [];
+  for (const item of files) {
+    let text;
+    try { text = fs.readFileSync(item, "utf8"); } catch { continue; }
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const value = JSON.parse(line);
+        if (value && typeof value === "object" && !Array.isArray(value)) entries.push(value);
+      } catch { /* corrupt or truncated line: ignore */ }
+    }
+  }
+  return entries;
+}
+
 /** Read the most recent lines. Used by `sp activity --tail N`. */
 export function readActivity(tail = 20) {
   try {

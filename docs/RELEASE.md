@@ -70,7 +70,7 @@ failing verification. If your TSA is unreachable the build fails — that is int
 ## 4. Verify before publishing
 
 ```powershell
-$setup = 'dist\SemantiPath-0.9.0-win-x64-setup.exe'
+$setup = 'dist\SemantiPath-0.10.0-win-x64-setup.exe'
 Get-AuthenticodeSignature $setup | Format-List Status, StatusMessage, SignerCertificate
 (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
 
@@ -84,7 +84,7 @@ Also confirm the hash file matches the signed installer:
 
 ```powershell
 (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-Select-String -Path dist\SHA256SUMS.txt -Pattern 'SemantiPath-0.9.0'
+Select-String -Path dist\SHA256SUMS.txt -Pattern 'SemantiPath-0.10.0'
 ```
 
 ## 5. Publish the release
@@ -92,17 +92,17 @@ Select-String -Path dist\SHA256SUMS.txt -Pattern 'SemantiPath-0.9.0'
 `gh` is not installed in this environment, so use the web UI:
 
 1. Bump the version in `package.json`, `package-lock.json`, `src/windows/SemantiPath.Windows.csproj`
-   and `installer/SemantiPath.iss`, and move `CHANGELOG.md`'s `Unreleased` section under the new
-   version. All four files must agree or the installer name will not match.
+   and `installer/SemantiPath.iss`, and add the matching section at the top of `CHANGELOG.md`.
+   All four version files must agree or the installer name will not match.
 2. Commit and push to `main`.
 3. Open <https://github.com/LVCXG/SemantiPath/releases/new>.
-4. Tag: `v0.9.0` (create a new tag). Title: `SemantiPath 0.9.0`.
+4. Tag: `v0.10.0` (create a new tag). Title: `SemantiPath 0.10.0`.
 5. Description: paste the CHANGELOG section for that version.
 6. Upload **only** the current installer and its hash line:
-   - `SemantiPath-0.9.0-win-x64-setup.exe`
-   - `SHA256SUMS.txt` — note that `dist\SHA256SUMS.txt` currently lists every historical
-     installer in `dist`. Upload a file containing only the released version's line, or clean
-     old installers out of `dist` before building.
+   - `SemantiPath-0.10.0-win-x64-setup.exe`
+   - `SHA256SUMS.txt` — `build.ps1` hashes every `*.exe` present in `dist`. Keep `dist` limited
+     to the current installer (only `SemantiPath-0.10.0-win-x64-setup.exe` and its hash line
+     should remain), or upload a file containing only the released version's line.
 7. Publish.
 
 ## 6. After publishing

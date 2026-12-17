@@ -47,11 +47,13 @@ internal sealed partial class MainWindow : Form
     private long viewGeneration;
     private Task<object>? resumeDisplay;
     private string T(string zh, string en) => english ? en : zh;
+    internal event Action? UiPreferencesChanged;
 
     internal MainWindow(Controller controller, NotifyIcon tray)
     {
         this.controller = controller;
         this.tray = tray;
+        UiThemes.Apply(controller.Settings.UiTheme, controller.Settings.ReduceMotion);
         english = controller.Settings.UiLanguage == "en";
         desktopDirectory = ShellNative.DesktopPath();
         currentDirectory = string.IsNullOrWhiteSpace(controller.Settings.LastDirectory) ? desktopDirectory : controller.Settings.LastDirectory;
@@ -76,15 +78,15 @@ internal sealed partial class MainWindow : Form
         Load += (_, _) =>
         {
             Rectangle area = Screen.FromControl(this).WorkingArea;
-            headingHeight.Height = LogicalToDeviceUnits(206);
+            headingHeight.Height = LogicalToDeviceUnits(UiThemes.Current.Minimal ? 178 : 206);
             MinimumSize = new Size(Math.Min(LogicalToDeviceUnits(690), area.Width),
                 Math.Min(LogicalToDeviceUnits(480), area.Height));
             Size = new Size(Math.Min(LogicalToDeviceUnits(1176), area.Width * 97 / 100),
                 Math.Min(LogicalToDeviceUnits(764), area.Height * 96 / 100));
             Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
         };
-        DpiChanged += (_, args) => headingHeight.Height = args.DeviceDpiNew * 206f / 96f;
-        refreshTimer.Tick += async (_, _) => { if (busy || navigating) return; refreshTimer.Stop(); await Reload(); };
+        DpiChanged += (_, args) => headingHeight.Height = args.DeviceDpiNew * (UiThemes.Current.Minimal ? 178f : 206f) / 96f;
+        refreshTimer.Tick += async (_, _) => { refreshTimer.Stop(); if (busy || navigating || !Visible) return; await Reload(); };
         KeyDown += async (_, args) =>
         {
             if (args.Control && args.KeyCode == Keys.L) await EnterLocation();
@@ -102,7 +104,6 @@ internal sealed partial class MainWindow : Form
         {
             if (exiting) return;
             args.Cancel = true; Hide();
-            tray.ShowBalloonTip(2500, "SemantiPath", T("已收起到托盘，签名状态保持。", "Running in the tray; display state is unchanged."), ToolTipIcon.Info);
         };
         FormClosed += (_, _) => { controller.Changed -= OnChanged; refreshTimer.Dispose(); hints.Dispose(); places.Dispose(); };
         DragEnter += (_, args) => { if (args.Data?.GetDataPresent(DataFormats.FileDrop) == true) args.Effect = DragDropEffects.Copy; };
@@ -229,18 +230,37 @@ internal sealed partial class MainWindow : Form
         summary.Padding = new Padding(22, 17, 22, 14);
         summary.Paint += (_, e) =>
         {
-            int step = LogicalToDeviceUnits(7);
-            using var dots = new SolidBrush(Color.FromArgb(62, 81, 98));
-            for (int y = step; y < Math.Min(summary.Height, LogicalToDeviceUnits(126)); y += step)
-                for (int x = summary.Width / 3 + y; x < summary.Width - step; x += step)
-                    e.Graphics.FillRectangle(dots, x, y, Math.Max(1, step / 5), Math.Max(1, step / 5));
+            if (WorkbenchPalette.Minimal) return;
+            int px = Math.Max(1, LogicalToDeviceUnits(1));
+            int brick = LogicalToDeviceUnits(22), length = LogicalToDeviceUnits(48);
+            using var line = new Pen(Color.FromArgb(WorkbenchPalette.GameArt ? 150 : 255, WorkbenchPalette.WorkMortar), px);
+            int limit = Math.Min(summary.Height, LogicalToDeviceUnits(150));
+            for (int y = 0; y < limit; y += brick)
+            {
+                e.Graphics.DrawLine(line, 0, y, summary.Width, y);
+                for (int x = (y / brick % 2) * (length / 2); x < summary.Width; x += length)
+                    e.Graphics.DrawLine(line, x, y, x, Math.Min(limit, y + brick));
+            }
+            int corner = LogicalToDeviceUnits(44);
+            var triangle = new[] { new Point(summary.Width - corner, 0), new Point(summary.Width, 0),
+                new Point(summary.Width, corner) };
+            if (WorkbenchPalette.HasGradient)
+            {
+                using var accent = WorkbenchPalette.TriBrush(new Rectangle(summary.Width - corner * 2, 0, corner * 2, corner * 2), 45f);
+                e.Graphics.FillPolygon(accent, triangle);
+            }
+            else
+            {
+                using var accent = new SolidBrush(WorkbenchPalette.WorkShard);
+                e.Graphics.FillPolygon(accent, triangle);
+            }
         };
         summary.Margin = new Padding(0, 0, 13, 0);
         summary.BackColor = WorkPanel;
         Border(summary, top: WorkCoral);
         detail.Controls.Add(Scrollable(summary, WorkPanel, new Padding(0, 0, 13, 0), WorkCoral), 0, 0);
-        editorStack.Height = 67;
-        editorStack.Width = 150;
+        editorStack.Height = 71;
+        editorStack.Width = 156;
         editorStack.Dock = DockStyle.None;
         editorStack.Anchor = AnchorStyles.Left;
         AddRow(summary, editorStack, 7);
@@ -288,16 +308,22 @@ internal sealed partial class MainWindow : Form
         editTabs[0].AccessibleName = "Edit zh";
         editTabs[1] = Button("English", () => SelectEditLanguage("en"));
         editTabs[1].AccessibleName = "Edit en";
-        editTabs[2] = Button(T("自定义 ▾", "Custom ▾"), () => Task.CompletedTask);
+        editTabs[2] = Button(T("自定义 ▾", "Custom ▾"), null);
         editTabs[2].AccessibleName = "Custom signature variants";
-        var languages = WorkMenu();
+        editTabs[2].MinimumSize = new Size(116, 42);
+        editTabs[0].MinimumSize = editTabs[1].MinimumSize = new Size(78, 42);
+        var languages = WorkMenu(checkMargin: true);
         editTabs[2].Click += (_, _) =>
         {
             foreach (var old in languages.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
+            languages.Items.Clear();
             AddMenuAction(languages, T("新增签名版本…", "Add signature variant…"), AddLanguage);
             foreach (string lang in currentTitles.Keys.Where(code => code is not ("zh" or "en")).Order())
-                languages.Items.Add(new ToolStripMenuItem(lang, null, async (_, _) => await SelectEditLanguage(lang))
-                    { Checked = lang == previousEditLanguage });
+            {
+                var item = WorkMenuItem(lang, async (_, _) => await SelectEditLanguage(lang));
+                item.Checked = lang == previousEditLanguage;
+                languages.Items.Add(item);
+            }
         };
         editTabs[2].Click += async (_, _) =>
         {
@@ -311,36 +337,36 @@ internal sealed partial class MainWindow : Form
         label.PlaceholderText = T("例如：年度报告", "Example: Annual report");
         description.PlaceholderText = T("这个项目的用途", "What this item is for");
         aliases.PlaceholderText = T("总结，报告", "Summary, report");
-        AddRow(panel, InputFrame(label, 41), 14);
+        AddRow(panel, InputFrame(label, 44), 15);
         AddRow(panel, Field("用途说明", "Purpose"), 5);
-        AddRow(panel, InputFrame(description, 55), 14);
+        AddRow(panel, InputFrame(description, 60), 15);
         purposeNote.PlaceholderText = T("给 AI 的操作提示（可选，纯说明，不具强制力）", "Hint for the agent (optional, descriptive only)");
         AddRow(panel, Field("AI 提示", "Agent hint"), 5);
-        AddRow(panel, InputFrame(purposeNote, 40), 14);
+        AddRow(panel, InputFrame(purposeNote, 43), 15);
         AddRow(panel, Field("搜索别名", "Search aliases"), 5);
-        AddRow(panel, InputFrame(aliases, 40), 18);
+        AddRow(panel, InputFrame(aliases, 43), 18);
         hints.SetToolTip(aliases, T("使用逗号分隔多个别名", "Separate multiple aliases with commas"));
 
         var actions = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var more = Button(T("更多 ▾", "More ▾"), () => Task.CompletedTask);
+        var more = Button(T("更多 ▾", "More ▾"), null);
         more.AccessibleName = "Signature actions";
         more.Anchor = AnchorStyles.Left;
+        more.MinimumSize = new Size(92, 40);
         var menu = WorkMenu();
-        openItem = new ToolStripMenuItem(T("打开文件", "Open file"));
-        openItem.Click += async (_, _) =>
+        openItem = WorkMenuItem(T("打开文件", "Open file"), async (_, _) =>
         {
             await Task.Yield();
             try { await OpenOrBrowse(); } catch (Exception ex) { Report(ex.Message, true); }
-        };
+        });
         menu.Items.Add(openItem);
-        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(WorkMenuSeparator());
         AddMenuAction(menu, T("准备 AI 签名素材…", "Prepare AI signature material…"), PrepareSignatureMaterial);
-        AddMenuAction(menu, T("审核候选签名…", "Review signature candidates…"), ReviewSignatureCandidates);
-        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(WorkMenuSeparator());
         AddMenuAction(menu, T("重新绑定…", "Rebind…"), Rebind);
         AttachMenu(more, menu);
+        hints.SetToolTip(more, T("打开文件、准备 AI 签名素材、重新绑定当前项目", "Open the file, prepare AI signature material, or rebind this item"));
         save.Margin = Padding.Empty;
         actions.Controls.Add(more, 0, 0);
         applyItem = Button(T("应用此项目到 Windows", "Apply this item to Windows"), ApplySelectedItem, WorkMint);
@@ -380,14 +406,15 @@ internal sealed partial class MainWindow : Form
         panel.Controls.Add(control, 0, panel.Controls.Count);
     }
 
-    private static Panel Scrollable(TableLayoutPanel panel, Color fill, Padding margin, Color? top = null)
+    private static Panel Scrollable(TableLayoutPanel panel, Color fill, Padding margin, Color? top = null, bool frame = true)
     {
         var scroll = new Panel { Dock = DockStyle.Fill, BackColor = fill, Margin = margin, AutoScroll = true };
+        WorkspaceTheme.DarkenScrollbars(scroll);
         panel.Dock = DockStyle.Top;
         panel.AutoSize = true;
         panel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         scroll.Controls.Add(panel);
-        Border(scroll, top);
+        if (frame) Border(scroll, top);
         return scroll;
     }
 
@@ -412,7 +439,7 @@ internal sealed partial class MainWindow : Form
     private async Task AddLanguage()
     {
         if (selectedPath == null || busy || navigating) return;
-        using var dialog = new Form { Text = T("新增签名版本", "Add signature variant"), ClientSize = new Size(460, 176),
+        using var dialog = new Form { Text = T("新增签名版本", "Add signature variant"), ClientSize = new Size(492, 204),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
             Font = Font, Padding = new Padding(18) };
         var input = new TextBox { AccessibleName = "Signature variant label", MaxLength = 35 };
@@ -424,7 +451,7 @@ internal sealed partial class MainWindow : Form
         var panel = WorkGrid();
         AddRow(panel, DialogHeading(dialog, T("新增签名版本", "Add signature variant"),
             T("语言或自定义标签，例如：粤语、yue、团队用名", "Language or custom label, e.g. yue, Cantonese, Team name")), 9);
-        AddRow(panel, InputFrame(input, 42));
+        AddRow(panel, InputFrame(input, 46));
         dialog.Controls.Add(panel); dialog.Controls.Add(buttons);
         dialog.AcceptButton = ok;
         ThemeDialog(dialog, ok, cancel);
@@ -472,13 +499,15 @@ internal sealed partial class MainWindow : Form
         if (editorView.Visible) EditorNote(message, WorkMint);
     }
 
-    private Button Button(string text, Func<Task> click, Color? fill = null)
+    private Button Button(string text, Func<Task>? click, Color? fill = null)
     {
-        var button = new WorkButton { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(50, 36),
-            Padding = new Padding(8, 1, 8, 1), Margin = new Padding(0, 0, 8, 3), Accent = fill };
+        var font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold);
+        var button = new WorkButton { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(64, 40),
+            Padding = new Padding(12, 2, 12, 2), Margin = new Padding(0, 0, 8, 3), Accent = fill, Font = font };
         StyleWorkButton(button, fill);
-        button.Font = new Font(Font.FontFamily, 9f, FontStyle.Bold);
-        button.Click += async (_, _) => { await Task.Yield(); try { await click(); } catch (Exception ex) { Report(ex.Message, true); } };
+        button.Disposed += (_, _) => font.Dispose();
+        if (click != null)
+            button.Click += async (_, _) => { await Task.Yield(); try { await click(); } catch (Exception ex) { Report(ex.Message, true); } };
         return button;
     }
 
@@ -622,6 +651,7 @@ internal sealed partial class MainWindow : Form
     {
         editorFeedback.Text = message;
         editorFeedback.ForeColor = color ?? WorkMuted;
+        hints.SetToolTip(editorFeedback, message);
     }
 
     private void EditorChanged(object? sender, EventArgs args)
@@ -783,51 +813,145 @@ internal sealed partial class MainWindow : Form
         dialog.ShowDialog(this);
         await RefreshPairing();
     }
-    private async Task Settings()
+    private bool HasActiveDisplay() =>
+        controller.Enabled || controller.Settings.ActiveDirectories.Count > 0 || controller.Settings.ResumeDisplay.Count > 0;
+
+    private Task Settings()
     {
-        using var dialog = new Form { Text = T("设置与恢复", "Settings and recovery"), ClientSize = new Size(555, 325),
-            StartPosition = FormStartPosition.CenterParent, Font = Font, Padding = new Padding(20) };
-        var panel = WorkGrid();
-        AddRow(panel, DialogHeading(dialog, T("设置与恢复", "Settings and recovery"),
-            T("管理开机启动和已应用的 Windows 显示名。", "Manage startup and applied Windows display names."), WorkMint), 12);
-        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        var startup = new CheckBox { Text = T("登录时启动 SemantiPath", "Start SemantiPath at sign-in"),
-            AutoSize = true, Checked = key?.GetValue("SemantiPath") != null };
-        AddRow(panel, startup, 19);
-        AddRow(panel, WorkLabel(T("Windows 显示恢复", "Restore Windows display"), 12, true), 7);
-        var help = WorkLabel(T("恢复 SemantiPath 在各个文件夹中应用的显示名。签名仍可搜索。",
-            "Restore display names applied by SemantiPath. Signatures remain searchable."), 9.5f, false);
-        help.ForeColor = WorkMuted;
-        AddRow(panel, help, 8);
-        var dialogStatus = WorkLabel("", 9f, false);
-        dialogStatus.ForeColor = WorkMuted;
-        var actions = WorkFlow();
-        var restore = Button(T("恢复全部显示名", "Restore all display names"), async () =>
+        string originalTheme = UiThemes.Current.Id;
+        bool originalReduce = controller.Settings.ReduceMotion;
+        string selectedTheme = originalTheme;
+        bool selectedReduce = originalReduce;
+        bool appearanceChanged = false;
+        using (var dialog = new Form { Text = T("设置与恢复", "Settings and recovery"), ClientSize = new Size(760, 644),
+            MinimumSize = new Size(620, 560),
+            StartPosition = FormStartPosition.CenterParent, Font = Font, Padding = new Padding(20) })
         {
-            await Run(T("正在恢复全部显示名…", "Restoring all display names…"), () => controller.Call("off"));
-            dialogStatus.Text = status.Text;
-        });
-        actions.Controls.AddRange([restore, Button(T("打开恢复记录目录", "Open recovery directory"), () =>
-        {
-            Process.Start(new ProcessStartInfo(AppPaths.Data) { UseShellExecute = true });
-            return Task.CompletedTask;
-        })]);
-        AddRow(panel, actions, 8);
-        AddRow(panel, dialogStatus, 12);
-        var close = new WorkButton { Text = T("完成", "Done"), AutoSize = true, DialogResult = DialogResult.Cancel,
-            Anchor = AnchorStyles.Right };
-        AddRow(panel, close);
-        startup.CheckedChanged += async (_, _) =>
-        {
-            startup.Enabled = false;
-            await Run(T("正在更新启动设置…", "Updating startup setting…"),
-                () => controller.Call("autostart", new { enabled = startup.Checked }), reload: false);
-            dialogStatus.Text = status.Text;
-            startup.Enabled = true;
-        };
-        dialog.Controls.Add(Scrollable(panel, WorkCanvas, Padding.Empty));
-        ThemeDialog(dialog, close: close);
-        dialog.ShowDialog(this);
+            var panel = WorkGrid();
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            AddRow(panel, DialogHeading(dialog, T("设置与恢复", "Settings and recovery"),
+                T("管理界面风格、开机启动和已应用的 Windows 显示名。",
+                    "Manage interface style, startup and applied Windows display names."), WorkMint), 14);
+
+            AddRow(panel, WorkLabel(T("界面风格", "Interface style"), 12, true), 6);
+            var themeFlow = WorkFlow();
+            themeFlow.WrapContents = true;
+            var themeButtons = new List<(string Id, Button Control)>();
+            foreach (var info in UiThemes.Catalog)
+            {
+                string id = info.Id;
+                var option = Button(english ? info.NameEn : info.NameZh, null);
+                option.AccessibleName = "Theme " + id;
+                option.MinimumSize = new Size(132, 40);
+                themeButtons.Add((id, option));
+                themeFlow.Controls.Add(option);
+            }
+            AddRow(panel, themeFlow, 4);
+            var themeNote = WorkLabel("", 9.5f, false);
+            themeNote.ForeColor = WorkMuted;
+            themeNote.AutoSize = true;
+            AddRow(panel, themeNote, 10);
+            var motion = new WorkCheckBox { Text = T("减少界面动效（关闭卡片翻牌与滑入）", "Reduce interface motion (disable card flip and slide)"),
+                Checked = selectedReduce, AccessibleName = "Reduce motion" };
+            AddRow(panel, motion, 6);
+            var appearanceHint = WorkLabel(T("切换风格后窗口会按新外观重新载入。", "Applying a style reloads the window with the new appearance."), 9f, false);
+            appearanceHint.ForeColor = WorkMuted;
+            AddRow(panel, appearanceHint, 6);
+            Button applyAppearance = null!;
+            void RefreshAppearance()
+            {
+                foreach (var (id, control) in themeButtons)
+                {
+                    ((WorkButton)control).Accent = id == selectedTheme ? WorkCoral : null;
+                    control.Invalidate();
+                }
+                themeNote.Text = UiThemes.Note(selectedTheme, english);
+                bool changed = selectedTheme != originalTheme || selectedReduce != originalReduce;
+                applyAppearance.Enabled = changed;
+                applyAppearance.Text = changed ? T("应用外观", "Apply appearance") : T("外观已应用", "Appearance applied");
+                applyAppearance.Invalidate();
+            }
+            foreach (var (id, control) in themeButtons)
+            {
+                string themeId = id;
+                control.Click += (_, _) => { selectedTheme = themeId; RefreshAppearance(); };
+            }
+            applyAppearance = Button(T("外观已应用", "Appearance applied"), () => Task.CompletedTask);
+            applyAppearance.AccessibleName = "Apply appearance";
+            applyAppearance.Enabled = false;
+            applyAppearance.MinimumSize = new Size(142, 40);
+            applyAppearance.Click += (_, _) =>
+            {
+                if (selectedTheme == originalTheme && selectedReduce == originalReduce) return;
+                controller.SaveUiPreferences(selectedTheme, selectedReduce);
+                appearanceChanged = true;
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+            };
+            motion.CheckedChanged += (_, _) => { selectedReduce = motion.Checked; RefreshAppearance(); };
+            var appearanceRow = WorkFlow();
+            appearanceRow.Controls.Add(applyAppearance);
+            AddRow(panel, appearanceRow, 12);
+            AddRow(panel, new Panel { Height = 1, BackColor = WorkLine, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 8) }, 8);
+
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            var startup = new WorkCheckBox { Text = T("登录时启动 SemantiPath", "Start SemantiPath at sign-in"),
+                Checked = key?.GetValue("SemantiPath") != null };
+            AddRow(panel, startup, 20);
+            AddRow(panel, WorkLabel(T("Windows 显示恢复", "Restore Windows display"), 12, true), 7);
+            var help = WorkLabel(T("恢复 SemantiPath 在各个文件夹中应用的显示名。签名仍可搜索。",
+                "Restore display names applied by SemantiPath. Signatures remain searchable."), 9.5f, false);
+            help.ForeColor = WorkMuted;
+            AddRow(panel, help, 8);
+            var dialogStatus = WorkLabel("", 9.5f, false);
+            dialogStatus.ForeColor = WorkMuted;
+            Button restore = null!;
+            void RefreshRestoreState()
+            {
+                bool active = HasActiveDisplay();
+                restore.Enabled = active;
+                dialogStatus.Text = active
+                    ? T("当前有已应用的 Windows 显示名，可按需恢复。", "Some Windows display names are currently applied.")
+                    : T("当前没有需要恢复的 Windows 显示名。", "No applied Windows display names need restoring.");
+            }
+            restore = Button(T("恢复全部显示名", "Restore all display names"), async () =>
+            {
+                await Run(T("正在恢复全部显示名…", "Restoring all display names…"), () => controller.Call("off"));
+                RefreshRestoreState();
+                dialogStatus.Text = status.Text;
+            });
+            restore.MinimumSize = new Size(156, 40);
+            var actions = WorkFlow();
+            actions.Controls.AddRange([restore, Button(T("打开数据目录", "Open data directory"), () =>
+            {
+                Process.Start(new ProcessStartInfo(AppPaths.Data) { UseShellExecute = true });
+                return Task.CompletedTask;
+            })]);
+            AddRow(panel, actions, 10);
+            AddRow(panel, dialogStatus, 12);
+            var close = new WorkButton { Text = T("完成", "Done"), AutoSize = true, DialogResult = DialogResult.Cancel };
+            var doneRow = WorkFlow();
+            doneRow.FlowDirection = FlowDirection.RightToLeft;
+            doneRow.Controls.Add(close);
+            AddRow(panel, doneRow);
+            startup.CheckedChanged += async (_, _) =>
+            {
+                startup.Enabled = false;
+                await Run(T("正在更新设置…", "Updating setting…"),
+                    () => controller.Call("autostart", new { enabled = startup.Checked }), reload: false);
+                dialogStatus.Text = status.Text;
+                startup.Enabled = true;
+            };
+            dialog.Controls.Add(Scrollable(panel, WorkCanvas, Padding.Empty, frame: false));
+            ThemeDialog(dialog, applyAppearance, close);
+            RefreshAppearance();
+            RefreshRestoreState();
+            var activeThemeButton = themeButtons.Where(item => item.Id == selectedTheme).Select(item => item.Control).FirstOrDefault();
+            dialog.Shown += (_, _) => { if (activeThemeButton is { Enabled: true } && !activeThemeButton.IsDisposed) activeThemeButton.Focus(); };
+            dialog.ShowDialog(this);
+        }
+        if (appearanceChanged) UiPreferencesChanged?.Invoke();
+        return Task.CompletedTask;
     }
 
     private static bool CanApply(JsonElement entry) => entry.ValueKind == JsonValueKind.Object &&

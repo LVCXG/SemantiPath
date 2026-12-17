@@ -1,8 +1,8 @@
 ﻿{
-    "testedAt":  "2026-12-05T03:05:09.0591767+00:00",
+    "testedAt":  "2026-12-17T04:46:09.5620192+00:00",
     "passed":  true,
-    "fromVersion":  "0.9.0",
-    "toVersion":  "0.9.0",
+    "fromVersion":  "0.10.0",
+    "toVersion":  "0.10.0",
     "bundledRuntime":  true,
     "upgradeRestored":  true,
     "upgradePreservedId":  true,

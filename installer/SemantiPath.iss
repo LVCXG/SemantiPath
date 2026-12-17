@@ -4,7 +4,7 @@
 #ifndef OutputDir
   #define OutputDir "..\dist"
 #endif
-#define AppVersion "0.9.0"
+#define AppVersion "0.10.0"
 #ifdef QaInstall
   #define AppIdentity "{{BF3601DA-4D66-44ED-A708-3A1063F795F3}"
   #define AppLabel "SemantiPath QA"

@@ -118,13 +118,56 @@ notify("notifications/initialized");
 
 const tools = await request(2, "tools/list", {});
 const names = (tools.result?.tools || []).map((tool) => tool.name);
-for (const expected of ["sp_find", "sp_resolve", "sp_route", "sp_verify", "sp_list", "sp_roots", "sp_propose", "sp_capabilities", "sp_context", "sp_probe", "sp_adapt"]) {
+for (const expected of ["sp_find", "sp_resolve", "sp_route", "sp_plan", "sp_describe", "sp_verify", "sp_list", "sp_roots", "sp_propose", "sp_capabilities", "sp_context", "sp_probe", "sp_adapt",
+  "sp_hosts", "sp_pairPreview", "sp_pairApply"]) {
   if (!names.includes(expected)) die(`tools/list 缺少 ${expected}(现有: ${names.join(", ")})`);
 }
+if (names.includes("sp_preflight")) die("sp_preflight must stay opt-in and absent by default");
 step(`工具齐备: ${names.join(", ")}`);
 const findTool = tools.result.tools.find((tool) => tool.name === "sp_find");
 if (!findTool?.description.includes("adapterMode") || names.includes("sp_sign"))
   die("tool descriptions must be capability-aware");
+// Tool descriptions are the only instruction a fresh session sees. They must
+// tell the model when to call the resolver, not talk it out of calling it.
+const byName = Object.fromEntries(tools.result.tools.map((tool) => [tool.name, tool.description]));
+if (!/FIRST choice/i.test(byName.sp_resolve) || !/before native file tools/i.test(byName.sp_resolve) ||
+    /not required|Fallback resolver/i.test(byName.sp_resolve) ||
+    !/Deferred MCP tools may be hidden/i.test(byName.sp_resolve) || !/full-workspace scan/i.test(byName.sp_resolve))
+  die("sp_resolve description must state an explicit first-call trigger and deferred-tool discovery");
+if (!/FIRST choice/i.test(byName.sp_route) || !/sp_verify/i.test(byName.sp_route) ||
+    !/do not scan the whole workspace/i.test(byName.sp_route))
+  die("sp_route description must state when to call and how to finish");
+if (!/discovery only/i.test(byName.sp_find) || /Call sp_capabilities/i.test(byName.sp_find))
+  die("sp_find must not demand an unrelated preflight call");
+if (!/not a resolution/i.test(byName.sp_context))
+  die("sp_context must be described as discovery, not resolution");
+if (!/read-only/i.test(byName.sp_hosts) || !/read-only/i.test(byName.sp_pairPreview) ||
+    !/explicitly confirms/i.test(byName.sp_pairApply) || !/planId/i.test(byName.sp_pairApply))
+  die("pairing tool descriptions must state preview/confirm semantics");
+if (!/several files or folders/i.test(byName.sp_plan) || !/strict semantics/i.test(byName.sp_plan) ||
+    !/does not need to mention MCP/i.test(byName.sp_plan))
+  die("sp_plan must state batch scope, strict semantics, and no mandatory MCP wording");
+if (!/signed:false/i.test(byName.sp_describe) || !/registered scope/i.test(byName.sp_describe))
+  die("sp_describe must state reverse lookup and scope");
+for (const tool of tools.result.tools) {
+  if (!/does not need to mention MCP/i.test(tool.description) || !/mcp__<server>__/.test(tool.description) ||
+      !/search for SemantiPath/i.test(tool.description))
+    die(`${tool.name} description must state no mandatory MCP wording, host-generated prefix, and deferred search`);
+}
+const applyTool = tools.result.tools.find(tool => tool.name === "sp_pairApply");
+if (applyTool?.annotations?.readOnlyHint !== false || applyTool?.annotations?.destructiveHint !== false)
+  die("sp_pairApply must be annotated as a non-destructive write tool");
+for (const pairingTool of ["sp_pairPreview", "sp_pairApply"]) {
+  const registered = tools.result.tools.find(tool => tool.name === pairingTool);
+  if (!registered?.inputSchema?.properties?.lookupRoot ||
+      !/workbuddy-desktop/i.test(registered.description) || !/sp_roots/i.test(registered.description))
+    die(`${pairingTool} must expose lookupRoot and explain the WorkBuddy root requirement`);
+}
+const missingRoot = await request(18, "tools/call", { name: "sp_pairPreview", arguments: { id: "workbuddy-desktop" } });
+const missingRootPayload = JSON.parse(missingRoot.result?.content?.[0]?.text || "{}");
+if (!missingRoot.result?.isError || !/lookupRoot/i.test(missingRootPayload.error || ""))
+  die("sp_pairPreview must reject workbuddy-desktop without lookupRoot");
+step("tool descriptions give fresh sessions an explicit first-call trigger ✓");
 
 const capabilities = await request(6, "tools/call", { name: "sp_capabilities", arguments: {} });
 const capability = JSON.parse(capabilities.result?.content?.[0]?.text || "{}");
@@ -142,6 +185,13 @@ step(`sp_roots 返回 ${rootsPayload.roots.length} 个根目录 ✓`);
 
 const contextResult = await request(7, "tools/call", { name: "sp_context", arguments: { dir: sandbox } });
 if (contextResult.result?.structuredContent?.schemaVersion !== "semantipath.agent.v1") die("sp_context schema missing");
+if ("tree" in (contextResult.result?.structuredContent || {})) die("sp_context depth 0 must keep the flat shape");
+const contextMap = await request(70, "tools/call", { name: "sp_context", arguments: { dir: sandbox, depth: 2 } });
+const mapped = contextMap.result?.structuredContent;
+if (contextMap.result?.isError || !Array.isArray(mapped?.tree) || mapped?.truncated !== false ||
+    mapped?.depth !== 2 || !mapped.tree.some(node => node.name === "opener" && node.childCount >= 1))
+  die("sp_context depth 2 did not return the bounded project map: " + JSON.stringify(contextMap.result));
+if (JSON.stringify(mapped).includes("correct fixture")) die("sp_context map must not return file contents");
 
 const call = await request(3, "tools/call", { name: "sp_find", arguments: { query: "图片压缩" } });
 const payload = call.result?.content?.[0]?.text || "";
@@ -182,6 +232,40 @@ const exact = await scopedRequest(15, "sp_resolve", { query: "打开器/读取�
 if (exact?.status !== "resolved" || exact.matches[0]?.path !== checked.path) die("MCP scoped resolve differs from route");
 step("同名样本经 MCP 路由、核验并读取正确正文 ✓");
 
+const preflightClient = new Client({ name: "sp-preflight-smoke", version: "1.0.0" });
+let preflightFailure;
+try {
+  await preflightClient.connect(new StdioClientTransport({
+    command: process.execPath, args: [server], env: { ...env, SEMANTIPATH_PREFLIGHT: "1" },
+  }));
+  const preflightNames = (await preflightClient.listTools()).tools.map(tool => tool.name);
+  if (!preflightNames.includes("sp_preflight"))
+    throw new Error("SEMANTIPATH_PREFLIGHT=1 did not register sp_preflight");
+  const callPreflight = args => preflightClient.callTool({ name: "sp_preflight", arguments: args });
+  const allowed = await callPreflight({ action: "read", target: "打开器/读取说明", dir: sandbox, intent: "对照测试" });
+  if (allowed.isError || allowed.structuredContent?.verdict !== "allow" || allowed.structuredContent?.intent !== "对照测试" ||
+      allowed.structuredContent?.resolved?.path !== checked.path ||
+      !/目标核对/.test(allowed.structuredContent?.boundary || "") ||
+      !/不是安全沙箱/.test(allowed.structuredContent?.boundary || ""))
+    throw new Error("sp_preflight allow failed: " + JSON.stringify(allowed.structuredContent ?? allowed.content));
+  const ambiguousPreflight = await callPreflight({ action: "write", target: "读取说明", dir: sandbox });
+  if (ambiguousPreflight.isError || ambiguousPreflight.structuredContent?.verdict !== "block" ||
+      (ambiguousPreflight.structuredContent?.candidates?.length ?? 0) < 2)
+    throw new Error("sp_preflight ambiguous must block with candidates: " + JSON.stringify(ambiguousPreflight.structuredContent ?? ambiguousPreflight.content));
+  const missingPreflight = await callPreflight({ action: "delete", target: path.join(sandbox, "never.txt") });
+  if (missingPreflight.isError || missingPreflight.structuredContent?.verdict !== "block")
+    throw new Error("sp_preflight missing target must block");
+  const outsidePreflight = await callPreflight({ action: "read", target: path.join(home, "outside.txt") });
+  if (outsidePreflight.isError || outsidePreflight.structuredContent?.verdict !== "block")
+    throw new Error("sp_preflight out-of-scope path must block");
+} catch (error) {
+  preflightFailure = error;
+} finally {
+  try { await preflightClient.close(); } catch { /* never mask the failure */ }
+}
+if (preflightFailure) die("MCP preflight flow failed: " + preflightFailure.message);
+step("SEMANTIPATH_PREFLIGHT=1 注册 sp_preflight：allow / ambiguous block / out-of-scope block ✓");
+
 fs.renameSync(checked.path, path.join(path.dirname(checked.path), "moved.txt"));
 fs.writeFileSync(checked.path, "different object at the old path");
 const stale = await scopedRequest(16, "sp_route", { text: "打开器/读取说明", dir: sandbox });
@@ -215,8 +299,22 @@ try {
   await scopedClient.connect(new StdioClientTransport({
     command: process.execPath, args: [server, "--lookup-root", sandbox], env,
   }));
-  const names = (await scopedClient.listTools()).tools.map(tool => tool.name).sort().join(",");
-  if (names !== "sp_resolve,sp_route,sp_verify") throw new Error("Scoped connector exposed other tools");
+  const scopedToolNames = (await scopedClient.listTools()).tools.map(tool => tool.name);
+  const names = scopedToolNames.slice().sort().join(",");
+  if (names !== "sp_capabilities,sp_context,sp_describe,sp_plan,sp_probe,sp_resolve,sp_route,sp_verify")
+    throw new Error("Scoped connector exposed unexpected tools: " + names);
+  for (const forbidden of ["sp_find", "sp_list", "sp_roots", "sp_adapt", "sp_propose", "sp_hosts", "sp_pairPreview", "sp_pairApply"])
+    if (scopedToolNames.includes(forbidden)) throw new Error("Scoped connector must not expose " + forbidden);
+  const scopedContext = await scopedClient.callTool({ name: "sp_context", arguments: { dir: sandbox } });
+  if (scopedContext.isError || scopedContext.structuredContent?.schemaVersion !== "semantipath.agent.v1")
+    throw new Error("Scoped sp_context must work inside the selected lookup root");
+  const defaultContext = await scopedClient.callTool({ name: "sp_context", arguments: {} });
+  const defaultRoot = defaultContext.structuredContent?.root;
+  if (defaultContext.isError || !defaultRoot || fs.realpathSync(defaultRoot) !== fs.realpathSync(sandbox))
+    throw new Error("Scoped sp_context without dir must fall back to the lookup root");
+  const scopedContextOutside = await scopedClient.callTool({ name: "sp_context", arguments: { dir: signRoot } });
+  if (!scopedContextOutside.isError)
+    throw new Error("Scoped sp_context must reject a directory outside the lookup root");
   const resolve = args => scopedClient.callTool({ name: "sp_resolve", arguments: args });
   const found = await resolve({ query: "lookalike/读取说明" });
   const hidden = await resolve({ query: "不在选定目录" });
@@ -227,13 +325,93 @@ try {
   const checked = await scopedClient.callTool({ name: "sp_verify", arguments: { proof } });
   if (checked.structuredContent?.path !== found.structuredContent.matches[0].path)
     throw new Error("Scoped connector failed to verify the result");
+  const scopedPlan = await scopedClient.callTool({ name: "sp_plan", arguments: { refs: [{ text: "lookalike/读取说明" }] } });
+  if (scopedPlan.isError || scopedPlan.structuredContent?.items?.[0]?.proof?.path !== checked.structuredContent.path)
+    throw new Error("Scoped sp_plan must compile references inside the lookup root");
+  const scopedPlanOutside = await scopedClient.callTool({ name: "sp_plan", arguments: { refs: [{ text: "读取说明", dir: signRoot }] } });
+  if (!scopedPlanOutside.isError) throw new Error("Scoped sp_plan must reject a dir outside the lookup root");
+  const described = await scopedClient.callTool({ name: "sp_describe", arguments: { path: checked.structuredContent.path } });
+  if (described.isError || described.structuredContent?.signed !== true ||
+      described.structuredContent?.titles?.zh !== "读取说明" || described.structuredContent?.pathState !== "valid")
+    throw new Error("Scoped sp_describe must describe inside the lookup root");
+  const describeOutside = await scopedClient.callTool({ name: "sp_describe", arguments: { path: path.join(signRoot, "sample") } });
+  if (!describeOutside.isError) throw new Error("Scoped sp_describe must reject a path outside the lookup root");
 } catch (error) {
   scopedFailure = error;
 } finally {
   await scopedClient.close();
 }
 if (scopedFailure) die(scopedFailure.message);
-step("独立连接器仅公开当前范围的解析与核验 ✓");
+step("独立连接器仅公开当前范围的自省、解析与核验 ✓");
+
+const pairHome = fs.mkdtempSync(path.join(os.tmpdir(), "sp-pair-smoke-"));
+const pairBin = path.join(pairHome, "bin"), cursorHome = path.join(pairHome, ".cursor");
+fs.mkdirSync(pairBin, { recursive: true });
+fs.mkdirSync(cursorHome, { recursive: true });
+fs.writeFileSync(path.join(pairBin, process.platform === "win32" ? "cursor.cmd" : "cursor"), "");
+const pairEnv = { ...env, HOME: pairHome, USERPROFILE: pairHome,
+  APPDATA: path.join(pairHome, "AppData", "Roaming"), LOCALAPPDATA: path.join(pairHome, "AppData", "Local"),
+  PATH: pairBin + path.delimiter + (process.env.PATH || ""), SEMANTIPATH_HOME: path.join(pairHome, "data"),
+  SEMANTIPATH_APP: path.join(pairHome, "not-built.exe") };
+const pairClient = new Client({ name: "sp-pair-smoke", version: "1.0.0" });
+let pairFailure;
+try {
+  await pairClient.connect(new StdioClientTransport({ command: process.execPath, args: [server], env: pairEnv }));
+  const hosts = await pairClient.callTool({ name: "sp_hosts", arguments: { refresh: true } });
+  const cursorRow = hosts.structuredContent?.hosts?.find(row => row.host?.id === "cursor");
+  if (hosts.isError || !cursorRow) throw new Error("isolated sp_hosts did not discover the cursor fixture");
+  if (cursorRow.action !== "install" || cursorRow.instruction?.action !== "install")
+    throw new Error("unexpected cursor status: " + JSON.stringify({ action: cursorRow.action, instruction: cursorRow.instruction }));
+  const preview = await pairClient.callTool({ name: "sp_pairPreview", arguments: { id: "cursor" } });
+  const planId = preview.structuredContent?.planId;
+  if (preview.isError || !planId) throw new Error("sp_pairPreview did not return a planId");
+  const configFile = path.join(cursorHome, "mcp.json");
+  if (fs.existsSync(configFile)) throw new Error("sp_pairPreview must not write the host config");
+  const applied = await pairClient.callTool({ name: "sp_pairApply", arguments: { id: "cursor", planId } });
+  if (applied.isError || applied.structuredContent?.ok !== true)
+    throw new Error("sp_pairApply failed: " + (applied.isError ? applied.content?.[0]?.text : "no ok"));
+  const saved = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  if (!saved.mcpServers?.semantipath) throw new Error("sp_pairApply did not write mcpServers.semantipath");
+  const instructionFile = path.join(cursorHome, "rules", "semantipath.mdc");
+  if (!fs.readFileSync(instructionFile, "utf8").includes("SEMANTIPATH:BEGIN"))
+    throw new Error("sp_pairApply did not inject the global instruction");
+  const replay = await pairClient.callTool({ name: "sp_pairApply", arguments: { id: "cursor", planId } });
+  if (!replay.isError) throw new Error("a used planId must be rejected");
+  const after = await pairClient.callTool({ name: "sp_hosts", arguments: { refresh: true } });
+  const afterRow = after.structuredContent?.hosts?.find(row => row.host?.id === "cursor");
+  if (afterRow?.action !== "managed" || afterRow?.instruction?.action !== "current")
+    throw new Error("expected managed config and current instruction after apply: " + JSON.stringify({ action: afterRow?.action, instruction: afterRow?.instruction }));
+} catch (error) {
+  pairFailure = error;
+} finally {
+  try { await pairClient.close(); } catch { /* never mask the pair failure */ }
+  fs.rmSync(pairHome, { recursive: true, force: true });
+}
+if (pairFailure) die("MCP pair flow failed: " + pairFailure.message);
+step("sp_hosts → sp_pairPreview → sp_pairApply 经 MCP 写入配置与指令，planId 重放被拒 ✓");
+
+const configFile = path.join(home, "config.json");
+const configData = JSON.parse(fs.readFileSync(configFile, "utf8"));
+configData.features = { ...(configData.features || {}), preflight: true };
+fs.writeFileSync(configFile, JSON.stringify(configData, null, 2));
+const configClient = new Client({ name: "sp-preflight-config-smoke", version: "1.0.0" });
+let configFailure;
+try {
+  await configClient.connect(new StdioClientTransport({ command: process.execPath, args: [server], env }));
+  const configToolNames = (await configClient.listTools()).tools.map(tool => tool.name);
+  if (!configToolNames.includes("sp_preflight"))
+    throw new Error("features.preflight=true did not register sp_preflight");
+  const blocked = await configClient.callTool({ name: "sp_preflight",
+    arguments: { action: "read", target: path.join(home, "outside.txt") } });
+  if (blocked.isError || blocked.structuredContent?.verdict !== "block")
+    throw new Error("config-enabled sp_preflight must block an out-of-scope path");
+} catch (error) {
+  configFailure = error;
+} finally {
+  try { await configClient.close(); } catch { /* never mask the failure */ }
+}
+if (configFailure) die("MCP config-gated preflight failed: " + configFailure.message);
+step("features.preflight=true 注册 sp_preflight 并拒绝越界路径 ✓");
 
 clearTimeout(timeout);
 child.kill();

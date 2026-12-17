@@ -28,7 +28,13 @@ internal static class AppPaths
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             { JsonSerializer.Serialize(stream, value, Json); stream.Flush(true); }
-            File.Move(temp, path, true);
+            // A just-exited instance or a scanner can hold the destination briefly; retry the atomic swap.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { File.Move(temp, path, true); break; }
+                catch (Exception error) when (attempt < 4 && error is IOException or UnauthorizedAccessException)
+                { System.Threading.Thread.Sleep(40 * (attempt + 1)); }
+            }
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

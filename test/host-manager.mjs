@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { discoverHosts, hostStatuses, installHost, previewHost, removeHost } from "../src/adapters/host-manager.js";
+import { discoverHosts, hostStatuses, hostConfigFormat, installHost, previewHost, removeHost } from "../src/adapters/host-manager.js";
+import { execute } from "../src/core/operations.js";
+import { removeInstruction } from "../src/core/instructions.js";
 
 const temporaryRoot = fs.realpathSync(os.tmpdir());
 const root = fs.mkdtempSync(path.join(temporaryRoot, "sp-host-manager-"));
@@ -145,11 +147,51 @@ try {
     writeJson(file, edited);
     assert.equal(removeHost(id, wb).ok, true);
     assert.deepEqual(readJson(file), original);
-    assert.equal(previewHost(id, { ...wb, env: { ...wb.env, WORKBUDDY_CONFIG_DIR: profile } }).action, "manual");
+    assert.equal(previewHost(id, { ...wb, env: { ...wb.env, WORKBUDDY_CONFIG_DIR: path.join(home, "elsewhere") } }).action, "manual");
+    // WorkBuddy exports its own config directory to child processes. A declaration
+    // that resolves to the default profile is not a custom profile.
+    assert.equal(previewHost(id, { ...wb, env: { ...wb.env, WORKBUDDY_CONFIG_DIR: profile } }).action, "select-root");
+    assert.equal(previewHost(id, { ...wb, env: { ...wb.env, CODEBUDDY_CONFIG_DIR: profile } }).action, "select-root");
+    assert.equal(previewHost(id, { ...wb, env: { ...wb.env, WORKBUDDY_INSTANCE_NUMBER: "2" } }).action, "manual");
+  });
+
+  if (process.platform === "win32") scenario("WorkBuddy pairing uses capability, not version", () => {
+    const { home, options } = fixture("workbuddy-versions");
+    const profile = path.join(home, ".workbuddy"), id = "workbuddy-desktop";
+    fs.mkdirSync(profile, { recursive: true });
+    const lookupRoot = fs.mkdtempSync(path.join(home, "root-"));
+    writeJson(path.join(options.dataDir, "config.json"), { roots: [lookupRoot] });
+    const at = version => ({ ...options, executable: () => null, detectWorkBuddy: () => true,
+      run: (_command, args) => args.at(-1).includes("WorkBuddy.lnk") ? ok(version) : ok("") });
+
+    // Version is reported for diagnostics only. Pairing depends on the profile
+    // directory the client actually reads, so no update can invalidate it.
+    for (const version of ["5.11.2", "5.11.3", "5.12.3", "6.0.0", "10.0.1", "", "not-a-version"]) {
+      const found = discoverHosts(at(version)).find(item => item.id === id);
+      assert.equal(found?.configurable, true, (version || "<empty>") + " must be pairable by capability");
+      assert.equal(found.version, version);
+      assert.equal(found.configPath, path.join(profile, "mcp.json"));
+      assert.equal(previewHost(id, { ...at(version), discoveredHost: found, lookupRoot }).action, "install");
+    }
+    // With no profile directory there is nothing to pair, regardless of version.
+    const absent = { ...at("5.12.3"), home: path.join(home, "no-profile") };
+    fs.mkdirSync(absent.home, { recursive: true });
+    assert.equal(discoverHosts(absent).find(item => item.id === id)?.configurable, false,
+      "a missing profile directory must not be paired");
+    const custom = { ...at("5.12.3"), env: { ...options.env, WORKBUDDY_CONFIG_DIR: path.join(home, "elsewhere") } };
+    assert.equal(discoverHosts(custom).find(item => item.id === id)?.configurable, false,
+      "a custom configuration directory must not be paired automatically");
+    // The default launch exports the default directory; that must stay pairable.
+    for (const variable of ["WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"]) {
+      const declared = { ...at("5.12.3"), env: { ...options.env, [variable]: profile } };
+      assert.equal(discoverHosts(declared).find(item => item.id === id)?.configurable, true,
+        variable + " pointing at the default profile must not block pairing");
+    }
   });
 
   if (process.platform === "win32") scenario("Pairing discovers VS Code and known CLI entries without running them", () => {
     const { options } = fixture("known-harnesses");
+    fs.mkdirSync(path.join(options.home, "Roaming", "Code", "User"), { recursive: true });
     const discovered = { ...options, env: { ...options.env, APPDATA: path.join(options.home, "Roaming") },
       executable: name => ({ cursor: "C:/Cursor/cursor.cmd",
       copilot: "C:/Code/bin/copilot-shim/copilot.exe" })[name], run: (_command, args) =>
@@ -165,6 +207,7 @@ try {
   if (process.platform === "win32") scenario("VS Code pairing preserves JSONC, profile scope, and ownership", () => {
     const { folder, options, ledgerPath } = fixture("vscode-lifecycle");
     const appData = path.join(folder, "appdata");
+    fs.mkdirSync(path.join(appData, "Code", "User"), { recursive: true });
     const vs = { ...options, env: { ...options.env, APPDATA: appData }, executable: () => null,
       run: (_command, args) => args.at(-1).includes("Get-StartApps") ? ok("Microsoft.VisualStudioCode\n") : fail("not found") };
     const file = path.join(appData, "Code", "User", "mcp.json");
@@ -230,13 +273,14 @@ try {
     assert.deepEqual(hostStatuses({ ...desktop, run: () => ok("") }).map(row => row.host.id), ["workbuddy-desktop"]);
   });
 
-  scenario("CodeBuddy discovery rejects unsupported versions and missing Bash", () => {
+  scenario("CodeBuddy pairing depends on a shell, not on a version", () => {
     const supported = fixture("discovery-supported");
     assert.equal(discoverHosts(supported.options)[0].configurable, true);
+    // Version is diagnostic only; a hook that spawns a shell needs a shell.
     for (const version of ["1.15.9", "not-a-version", "0.99.0"]) {
       const f = fixture("discovery-" + version.replace(/[^a-z0-9]/gi, "_"), "codebuddy", { version });
-      assert.equal(discoverHosts(f.options)[0].configurable, false, version + " must not be auto-paired");
-      assert.equal(previewHost("codebuddy-cli", f.options).action, "manual");
+      assert.equal(discoverHosts(f.options)[0].configurable, true, version + " must still pair when a shell exists");
+      assert.equal(discoverHosts(f.options)[0].version, version);
     }
     const missing = fixture("discovery-no-bash", "codebuddy", { hasBash: false });
     assert.equal(discoverHosts(missing.options)[0].configurable, false);
@@ -346,7 +390,7 @@ try {
     f.state.servers.push(codexServer("user-tool", "user-command", ["keep"], null)); f.persistCodexServers();
     const detected = discoverHosts({ ...f.options, detectWorkBuddy: () => true });
     assert.deepEqual(detected.map(host => host.id), ["codex-cli", "workbuddy-desktop"]);
-    assert.equal(detected[1].configurable, false, "desktop WorkBuddy is distinct from the SDK and CodeBuddy CLI");
+    assert.equal(detected[1].id, "workbuddy-desktop", "desktop WorkBuddy is distinct from the SDK and CodeBuddy CLI");
     const initial = previewHost("codex-cli", f.options); assert.equal(initial.action, "install");
     fs.appendFileSync(f.configPath, "# external change\n");
     assert.throws(() => installHost("codex-cli", { ...f.options, previewId: initial.planId }), /preview/i);
@@ -425,6 +469,226 @@ try {
     assert.equal(fs.readFileSync(defaultConfig, "utf8"), "# must stay untouched\n");
     assert.equal(removeHost("codex-cli", f.options).ok, true);
     assert.equal(fs.readFileSync(defaultConfig, "utf8"), "# must stay untouched\n");
+  });
+
+  scenario("JSON-configured harnesses pair, preserve siblings and refuse user-owned entries", () => {
+    const folder = path.join(root, "json-hosts"), home = path.join(folder, "home"), bin = path.join(folder, "bin");
+    const appData = path.join(folder, "Roaming"), server = path.join(folder, "server.mjs"), app = path.join(folder, "SemantiPath.exe");
+    fs.mkdirSync(home, { recursive: true }); fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(server, "// server fixture\n"); fs.writeFileSync(app, "// app fixture\n");
+    const suffix = process.platform === "win32" ? ".exe" : "";
+    const targets = {
+      cursor: { executable: "cursor", dir: path.join(home, ".cursor"), file: "mcp.json" },
+      windsurf: { executable: "windsurf", dir: path.join(home, ".codeium", "windsurf"), file: "mcp_config.json" },
+      "gemini-cli": { executable: "gemini", dir: path.join(home, ".gemini"), file: "settings.json" },
+      copilot: { executable: "copilot", dir: path.join(home, ".copilot"), file: "mcp-config.json" },
+      cline: { executable: null, dir: path.join(appData, "Code", "User", "globalStorage", "saoudrizwan.claude-dev"), file: "settings/cline_mcp_settings.json" },
+      "roo-code": { executable: null, dir: path.join(appData, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline"), file: "settings/mcp_settings.json" },
+    };
+    for (const target of Object.values(targets)) {
+      fs.mkdirSync(target.dir, { recursive: true });
+      if (target.executable) fs.writeFileSync(path.join(bin, target.executable + suffix), "fixture\n");
+      const file = path.join(target.dir, target.file);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      writeJson(file, { theme: "dark", mcpServers: { other: { command: "keep-me" } } });
+    }
+    // The VS Code Copilot extension leaves lock files in ~/.copilot/ide, so a
+    // directory holding only `ide` must not be treated as a CLI installation.
+    const copilotOnlyIde = path.join(folder, "home-ide-only", ".copilot");
+    fs.mkdirSync(path.join(copilotOnlyIde, "ide"), { recursive: true });
+    const env = { PATH: bin, APPDATA: appData, LOCALAPPDATA: path.join(folder, "Local"),
+      SEMANTIPATH_HOME: path.join(folder, "data"), SEMANTIPATH_NODE: process.execPath,
+      SEMANTIPATH_MCP_SERVER: server, SEMANTIPATH_APP: app };
+    const options = { env, home, dataDir: env.SEMANTIPATH_HOME, detectWorkBuddy: () => false,
+      executable: name => { const file = path.join(bin, name + suffix); return fs.existsSync(file) ? file : null; },
+      run: () => fail("not found") };
+    const discovered = discoverHosts(options);
+
+    for (const [id, target] of Object.entries(targets)) {
+      const host = discovered.find(item => item.id === id);
+      assert.ok(host?.configurable, id + " must be pairable once its config directory exists");
+      assert.equal(host.configPath, path.join(target.dir, target.file));
+      assert.equal(host.integration, "mcp");
+      const preview = previewHost(id, { ...options, discoveredHost: host });
+      assert.equal(preview.action, "install", id + " must preview an install");
+      assert.equal(installHost(id, { ...options, discoveredHost: host, previewId: preview.planId }).ok, true);
+      const written = readJson(host.configPath);
+      assert.equal(written.theme, "dark", id + " must preserve unrelated top-level keys");
+      assert.equal(written.mcpServers.other.command, "keep-me", id + " must preserve sibling servers");
+      const entry = written.mcpServers.semantipath;
+      assert.equal(entry.type, "stdio");
+      assert.equal(entry.command, process.execPath);
+      assert.deepEqual(entry.args, [server]);
+      assert.equal(entry.deferTools, id === "copilot" ? "never" : undefined,
+        "only Copilot CLI declares deferTools; other hosts must not receive an unknown field");
+      assert.equal(hostStatuses(options).find(row => row.host.id === id).action, "managed");
+      assert.equal(removeHost(id, options).ok, true);
+      assert.deepEqual(readJson(host.configPath), { theme: "dark", mcpServers: { other: { command: "keep-me" } } });
+    }
+
+    // A user-owned entry under the same name is never adopted, overwritten or removed.
+    const cursor = discovered.find(item => item.id === "cursor");
+    install("cursor", { ...options, discoveredHost: cursor });
+    const owned = readJson(cursor.configPath);
+    owned.mcpServers.semantipath = { command: "user-owned", args: ["x"] };
+    writeJson(cursor.configPath, owned);
+    const conflict = previewHost("cursor", { ...options, discoveredHost: cursor });
+    assert.equal(conflict.action, "conflict");
+    assert.throws(() => installHost("cursor", { ...options, discoveredHost: cursor, previewId: conflict.planId }), /同名条目/);
+    assert.throws(() => removeHost("cursor", options), /不属于本次安装/);
+    assert.equal(readJson(cursor.configPath).mcpServers.semantipath.command, "user-owned");
+
+    // Without the host's config directory the harness is still reported, but it
+    // must not be pairable, and a Copilot directory holding only `ide` is not a
+    // CLI footprint.
+    const bare = { ...options, home: path.join(folder, "home-bare"),
+      dataDir: path.join(folder, "data-bare"), env: { ...env, SEMANTIPATH_HOME: path.join(folder, "data-bare") } };
+    fs.mkdirSync(bare.home, { recursive: true });
+    const bareCursor = discoverHosts(bare).find(item => item.id === "cursor");
+    assert.equal(bareCursor?.configurable, false, "a missing .cursor directory must not be paired");
+    assert.equal(previewHost("cursor", { ...bare, discoveredHost: bareCursor }).action, "manual");
+    const ideOnly = { ...options, home: path.dirname(copilotOnlyIde) };
+    assert.equal(discoverHosts(ideOnly).find(item => item.id === "copilot")?.configurable, false,
+      "~/.copilot holding only ide must not be paired as Copilot CLI");
+  });
+
+  scenario("Pairing never points a host at a build output directory", () => {
+    const folder = path.join(root, "no-artifacts"), home = path.join(folder, "home"), bin = path.join(folder, "bin");
+    fs.mkdirSync(home, { recursive: true }); fs.mkdirSync(bin, { recursive: true });
+    const server = path.join(folder, "server.mjs");
+    fs.writeFileSync(server, "// server fixture\n");
+    fs.mkdirSync(path.join(home, ".cursor"), { recursive: true });
+    fs.writeFileSync(path.join(bin, "cursor" + (process.platform === "win32" ? ".exe" : "")), "fixture\n");
+    // A stale build output beside the module must not become the paired app.
+    const stale = path.resolve("src/adapters", "../../.artifacts/app/SemantiPath.exe");
+    const env = { PATH: bin, APPDATA: path.join(folder, "Roaming"), LOCALAPPDATA: path.join(folder, "Local"),
+      SEMANTIPATH_HOME: path.join(folder, "data"), SEMANTIPATH_NODE: process.execPath, SEMANTIPATH_MCP_SERVER: server };
+    const options = { env, home, dataDir: env.SEMANTIPATH_HOME, detectWorkBuddy: () => false,
+      executable: name => { const file = path.join(bin, name + (process.platform === "win32" ? ".exe" : "")); return fs.existsSync(file) ? file : null; },
+      run: () => fail("not found") };
+    const host = discoverHosts(options).find(item => item.id === "cursor");
+    const entry = previewHost("cursor", { ...options, discoveredHost: host }).changes[0].command;
+    assert.equal(entry.env.SEMANTIPATH_APP, undefined,
+      "without an explicit declaration or a real installation, no app path may be paired");
+    assert.notEqual(entry.env.SEMANTIPATH_APP, stale);
+  });
+
+  scenario("The rule table is the single source for config format", () => {
+    const format = id => hostConfigFormat(id);
+    assert.equal(format("vscode").key, "servers", "VS Code is the only JSONC host using servers");
+    assert.equal(format("vscode").format, "jsonc");
+    for (const id of ["cursor", "windsurf", "gemini-cli", "cline", "roo-code", "workbuddy-desktop", "copilot"]) {
+      assert.equal(format(id).key, "mcpServers", id + " must read mcpServers from the rule table");
+      assert.equal(format(id).format, "json");
+    }
+    assert.deepEqual(format("copilot").extra, { deferTools: "never" },
+      "Copilot's tool-search opt-out must come from the rule table, not from the UI");
+    assert.equal(format("codex-cli"), null, "a CLI-registered host has no copyable JSON snippet");
+    assert.equal(format("codex-desktop").kind, "codex-cli", "manual copy command is declared by the rule table");
+    assert.equal(format("claude-code"), null, "a manual host has no copyable JSON snippet");
+    // Mutating the returned extra must not change the shared rule table.
+    format("copilot").extra.deferTools = "auto";
+    assert.deepEqual(format("copilot").extra, { deferTools: "never" });
+  });
+
+  scenario("MCP pairing tools bind consent to a same-session, unexpired preview", () => {
+    const f = fixture("mcp-pairing-session"), id = "codebuddy-cli", opts = f.options;
+    const previousHome = process.env.SEMANTIPATH_HOME;
+    process.env.SEMANTIPATH_HOME = opts.dataDir;
+    try {
+      const foreign = previewHost(id, opts);
+      assert.throws(() => execute("hostInstall", { id, previewId: foreign.planId, options: opts, caller: "mcp" }), /current preview/i);
+      assert.equal(readJson(f.configPath).hooks, undefined, "a rejected install must not write");
+      const preview = execute("hostPreview", { id, options: opts, caller: "mcp" });
+      assert.equal(preview.action, "install");
+      assert.equal(readJson(f.configPath).hooks, undefined, "preview must stay read-only");
+      const realNow = Date.now;
+      Date.now = () => realNow() + 11 * 60 * 1000;
+      try {
+        assert.throws(() => execute("hostInstall", { id, previewId: preview.planId, options: opts, caller: "mcp" }), /current preview/i);
+      } finally { Date.now = realNow; }
+      const installed = execute("hostInstall", { id, previewId: preview.planId, options: opts, caller: "mcp" });
+      assert.equal(installed.ok, true);
+      assert.equal(readJson(f.configPath).hooks.PreToolUse.length, 1);
+      assert.throws(() => execute("hostInstall", { id, previewId: preview.planId, options: opts, caller: "mcp" }), /current preview/i);
+      assert.equal(execute("hostRemove", { id, options: opts }).ok, true);
+      assert.equal(readJson(f.configPath).hooks, undefined);
+    } finally {
+      if (previousHome === undefined) delete process.env.SEMANTIPATH_HOME;
+      else process.env.SEMANTIPATH_HOME = previousHome;
+    }
+  });
+
+  scenario("MCP pairing preview carries a registered WorkBuddy lookup root", () => {
+    const { home, options } = fixture("workbuddy-mcp-root");
+    const id = "workbuddy-desktop", file = path.join(home, ".workbuddy", "mcp.json");
+    writeJson(file, { mcpServers: { other: { command: "keep" } } });
+    const lookupRoot = fs.mkdtempSync(path.join(home, "lookup-"));
+    writeJson(path.join(options.dataDir, "config.json"), { roots: [lookupRoot] });
+    const opts = { ...options, executable: () => null, detectWorkBuddy: () => true,
+      run: (_command, args) => args.at(-1).includes("WorkBuddy.lnk") ? ok("5.12.3") : ok("") };
+    const previousHome = process.env.SEMANTIPATH_HOME;
+    process.env.SEMANTIPATH_HOME = options.dataDir;
+    try {
+      const preview = execute("hostPreview", { id, caller: "mcp", options: opts, lookupRoot });
+      assert.equal(preview.action, "install");
+      assert.ok(preview.planId);
+      assert.equal(preview.lookupRoot, lookupRoot);
+      assert.deepEqual(preview.changes[0].command.args,
+        [options.env.SEMANTIPATH_MCP_SERVER, "--lookup-root", lookupRoot]);
+      assert.equal(fs.readFileSync(file, "utf8"), JSON.stringify({ mcpServers: { other: { command: "keep" } } }, null, 2) + "\n",
+        "preview must not write the host configuration");
+    } finally {
+      if (previousHome === undefined) delete process.env.SEMANTIPATH_HOME;
+      else process.env.SEMANTIPATH_HOME = previousHome;
+    }
+  });
+
+  scenario("MCP planId from sp_pairPreview is accepted by sp_pairApply", () => {
+    const f = fixture("mcp-planid", "codebuddy");
+    const previousHome = process.env.SEMANTIPATH_HOME;
+    process.env.SEMANTIPATH_HOME = f.options.dataDir;
+    try {
+      const preview = execute("hostPreview", { id: "codebuddy-cli", caller: "mcp", options: f.options });
+      assert.ok(preview.planId, "preview must issue a planId");
+      const result = execute("hostInstall", {
+        id: "codebuddy-cli", caller: "mcp", planId: preview.planId, options: f.options,
+      });
+      assert.equal(result.ok, true, "sp_pairApply must accept the planId returned by sp_pairPreview");
+    } finally {
+      if (previousHome === undefined) delete process.env.SEMANTIPATH_HOME;
+      else process.env.SEMANTIPATH_HOME = previousHome;
+    }
+  });
+
+  scenario("Managed host missing its instruction can be repaired without rewriting MCP config", () => {
+    const f = fixture("instruction-repair", "cursor");
+    fs.mkdirSync(path.join(f.home, ".cursor"), { recursive: true });
+    const previousHome = process.env.SEMANTIPATH_HOME;
+    process.env.SEMANTIPATH_HOME = f.options.dataDir;
+    try {
+      const first = execute("hostPreview", { id: "cursor", options: f.options });
+      assert.equal(first.action, "install");
+      const installed = execute("hostInstall", { id: "cursor", previewId: first.planId, options: f.options });
+      assert.equal(installed.ok, true);
+      const instructionFile = path.join(f.home, ".cursor", "rules", "semantipath.mdc");
+      assert.ok(fs.existsSync(instructionFile), "pairing injects the global instruction");
+      const current = execute("hostInstructionStatus", { id: "cursor", options: f.options });
+      assert.equal(current.action, "current");
+      removeInstruction("cursor", f.options);
+      const missing = execute("hostInstructionStatus", { id: "cursor", options: f.options });
+      assert.equal(missing.action, "update", "removed instruction must be reported as repairable");
+      const repairPreview = execute("hostPreview", { id: "cursor", options: f.options });
+      assert.equal(repairPreview.action, "managed");
+      const repaired = execute("hostInstall", { id: "cursor", previewId: repairPreview.planId, options: f.options });
+      assert.equal(repaired.ok, true);
+      assert.equal(repaired.unchanged, true, "MCP config is already current and must not be rewritten");
+      assert.equal(repaired.instruction.action, "installed");
+      assert.ok(fs.readFileSync(instructionFile, "utf8").includes("SEMANTIPATH:BEGIN"));
+    } finally {
+      if (previousHome === undefined) delete process.env.SEMANTIPATH_HOME;
+      else process.env.SEMANTIPATH_HOME = previousHome;
+    }
   });
 
   scenario("No temporary write files remain", () => {

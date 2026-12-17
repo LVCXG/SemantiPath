@@ -13,7 +13,7 @@ Audit date: 2026-10-25. Target: Windows 11 24H2 x64, build 26100.7171.
 | Icon stability | Same report: originalIconsMoved: 0, layoutVerified: true, auto-arrange preserved |
 | Native compatibility | docs/native-compatibility.json: folder, LNK, TXT, PDF, DOCX, PNG, ZIP and JS round trips passed |
 | UI feedback | docs/app-preview.png; UI automation found every editor action button visible |
-| Install lifecycle | docs/installer-acceptance.json: bundled CLR/Node, upgrade ID preservation, uninstall restoration, production registry unchanged |
+| Install lifecycle | Versioned installer acceptance records under `docs/installer-acceptance-*.json` (the original unversioned record is preserved as [0.8.0](installer-acceptance-0.8.0.json)): bundled CLR/Node, upgrade ID preservation, uninstall restoration, production registry unchanged |
 | AI and data contracts | npm test and node test/windows-smoke.mjs passed, including ambiguity, stale IDs, read-only sync and explicit write repair |
 | Memory | .artifacts/memory-0.6-final.json: one idle controller, 47,583,232-byte working set and 14,090,240 private bytes |
 | Package contents | Package contract passed with no Windows build outputs or DLL/EXE files |

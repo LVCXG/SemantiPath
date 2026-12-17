@@ -17,8 +17,9 @@ internal sealed class CoreWorker : IDisposable
     {
         string? configured = Environment.GetEnvironmentVariable("SEMANTIPATH_WORKER_IDLE_MS");
         idleMs = long.TryParse(configured, out long value) && value >= 5000 ? value : 20000;
-        long interval = Math.Clamp(idleMs / 3, 5000, 15000);
-        idle = new System.Threading.Timer(_ => ReleaseIdle(), null, interval, interval);
+        // One-shot: no periodic wake-up while idle. The timer is armed after each
+        // call and disarms itself once the worker process has been released.
+        idle = new System.Threading.Timer(_ => ReleaseIdle(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     internal int? ProcessId
@@ -53,6 +54,7 @@ internal sealed class CoreWorker : IDisposable
         await queue.WaitAsync();
         try
         {
+            idle.Change(Timeout.Infinite, Timeout.Infinite);
             Start();
             int id = ++sequence;
             await process!.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { id, method, @params = args ?? new { } }));
@@ -74,7 +76,12 @@ internal sealed class CoreWorker : IDisposable
             if (reply.TryGetProperty("error", out var error)) throw new IOException(error.GetProperty("message").GetString());
             return reply.GetProperty("result");
         }
-        finally { lastUse = Environment.TickCount64; queue.Release(); }
+        finally
+        {
+            Interlocked.Exchange(ref lastUse, Environment.TickCount64);
+            if (process is { HasExited: false }) idle.Change(idleMs, Timeout.Infinite);
+            queue.Release();
+        }
     }
 
     private void Stop()
@@ -90,13 +97,20 @@ internal sealed class CoreWorker : IDisposable
     }
     private void ReleaseIdle()
     {
-        if (Environment.TickCount64 - Interlocked.Read(ref lastUse) < idleMs || !queue.Wait(0)) return;
-        try { Stop(); } catch (Exception ex) { AppPaths.Log("idle worker: " + ex.Message); }
+        if (!queue.Wait(0)) return;
+        try
+        {
+            if (process is not { HasExited: false }) return;
+            long remaining = idleMs - (Environment.TickCount64 - Interlocked.Read(ref lastUse));
+            if (remaining > 0) { idle.Change(remaining, Timeout.Infinite); return; }
+            Stop();
+        }
+        catch (Exception ex) { AppPaths.Log("idle worker: " + ex.Message); }
         finally { queue.Release(); }
     }
     public void Dispose()
     {
-        idle.Dispose(); queue.Wait();
-        try { Stop(); } finally { queue.Release(); }
+        queue.Wait();
+        try { idle.Dispose(); Stop(); } finally { queue.Release(); }
     }
 }

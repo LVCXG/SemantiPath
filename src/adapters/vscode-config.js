@@ -37,20 +37,31 @@ function removeProperty(text, node) {
   return applyEdits(text, edits);
 }
 
-export function inspectMcpConfig(file, workBuddy = false) {
-  const label = workBuddy ? "WorkBuddy mcp.json" : "VS Code mcp.json";
-  const key = workBuddy ? "mcpServers" : "servers";
+/**
+ * Read an MCP configuration file without changing it, and return an editor that
+ * writes one server entry back while preserving every sibling key and comment.
+ *
+ * `options` accepts `{ key, strict, label }`. A boolean is still accepted for
+ * the original two callers: `true` means WorkBuddy, `false` means VS Code.
+ */
+export function inspectMcpConfig(file, options = {}) {
+  const settings = typeof options === "boolean"
+    ? (options
+      ? { key: "mcpServers", strict: true, label: "WorkBuddy mcp.json" }
+      : { key: "servers", strict: false, label: "VS Code mcp.json" })
+    : { key: "mcpServers", strict: true, label: "MCP configuration", ...options };
+  const { key, strict, label } = settings;
   const raw = readFile(file, label);
-  if (workBuddy && raw !== null) {
+  if (strict && raw !== null) {
     try { JSON.parse(raw); }
-    catch { throw new Error(label + " requires strict JSON. Fix it in WorkBuddy before pairing."); }
+    catch { throw new Error(label + " requires strict JSON. Fix it in the host before pairing."); }
   }
   const bom = raw?.startsWith("\uFEFF") ? "\uFEFF" : "";
   const text = raw == null ? "{}\n" : raw.slice(bom.length);
   const errors = [];
   const root = parseTree(text, errors, { allowTrailingComma: true });
   if (errors.length || root?.type !== "object")
-    throw new Error("VS Code mcp.json has invalid JSONC. Fix it in VS Code before pairing.");
+    throw new Error(label + (strict ? " requires strict JSON." : " has invalid JSONC.") + " Fix it in the host before pairing.");
   const serversProperty = property(root, key, label);
   const servers = serversProperty?.children[1];
   if (servers && servers.type !== "object") throw new Error(label + " requires a " + key + " object.");

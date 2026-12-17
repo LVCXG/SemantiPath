@@ -82,6 +82,15 @@ foreach ($taskPart in @('core','cli','mcp','adapters')) {
   Copy-Item -LiteralPath (Join-Path $taskRoot ('src\' + $taskPart)) -Destination (Join-Path $taskApp 'app\src') -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $taskRoot 'node_modules') -Destination (Join-Path $taskApp 'app') -Recurse -Force
+# Ship runtime dependencies only: dependency test suites are not part of the app payload.
+$taskShippedModules = Join-Path $taskApp 'app\node_modules'
+Get-ChildItem -LiteralPath $taskShippedModules -Recurse -Directory -Force -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -in @('test', 'tests', '__tests__', 'spec') } |
+  Sort-Object -Property @{ Expression = { $_.FullName.Length }; Descending = $true } |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+Get-ChildItem -LiteralPath $taskShippedModules -Recurse -File -Force -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -match '\.(test|spec)\.(?:c|m)?js$|\.test-d\.[cm]?ts$|^(?:tests|test-core-js)\.js$' } |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 Copy-Item -LiteralPath (Join-Path $taskRoot 'package.json'),(Join-Path $taskRoot 'LICENSE') -Destination (Join-Path $taskApp 'app') -Force
 $taskSeed = Join-Path $taskRoot '.artifacts\resource-seed'
 & $taskDotnet build (Join-Path $taskRoot 'src\resource-seed\ResourceSeed.csproj') -c Release -o $taskSeed --artifacts-path (Join-Path $taskRoot '.artifacts\dotnet-build') -v minimal
@@ -90,6 +99,21 @@ Copy-Item -LiteralPath (Join-Path $taskSeed 'ResourceSeed.dll') -Destination $ta
 if (Test-Path -LiteralPath (Join-Path $taskRoot 'docs\USER-GUIDE.md')) { Copy-Item -LiteralPath (Join-Path $taskRoot 'docs\USER-GUIDE.md') -Destination $taskApp -Force }
 if (Test-Path -LiteralPath (Join-Path $taskRoot 'docs\HOST-PAIRING.md')) { Copy-Item -LiteralPath (Join-Path $taskRoot 'docs\HOST-PAIRING.md') -Destination $taskApp -Force }
 if (Test-Path -LiteralPath (Join-Path $taskRoot 'docs\THIRD-PARTY.md')) { Copy-Item -LiteralPath (Join-Path $taskRoot 'docs\THIRD-PARTY.md') -Destination $taskApp -Force }
+# The paired MCP clients launch .artifacts\app\app\src\mcp\server.js, not src/.
+# A stale copy there silently runs old code, so verify every shipped JS file
+# matches its source before declaring the build ready.
+$taskStale = @()
+foreach ($taskPart in @('core','cli','mcp','adapters')) {
+  Get-ChildItem -LiteralPath (Join-Path $taskRoot ('src\' + $taskPart)) -Recurse -File -Include '*.js','*.mjs' | ForEach-Object {
+    $taskShipped = Join-Path (Join-Path $taskApp 'app\src') $_.FullName.Substring((Join-Path $taskRoot 'src').Length + 1)
+    if (-not (Test-Path -LiteralPath $taskShipped)) { $taskStale += "missing: $taskShipped"; return }
+    $taskSourceHash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    $taskShippedHash = (Get-FileHash -LiteralPath $taskShipped -Algorithm SHA256).Hash
+    if ($taskSourceHash -ne $taskShippedHash) { $taskStale += "stale: $taskShipped" }
+  }
+}
+if ($taskStale.Count) { throw ("Shipped sources differ from src/:`n  " + ($taskStale -join "`n  ")) }
+Write-Output ('Verified shipped sources match src/: ' + $taskApp + '\app\src')
 if (-not $SkipInstaller) {
   & (Join-Path $taskTools 'inno\ISCC.exe') /Q ('/DAppSource=' + $taskApp) ('/DOutputDir=' + (Join-Path $taskRoot 'dist')) (Join-Path $taskRoot 'installer\SemantiPath.iss')
   if ($LASTEXITCODE -ne 0) { throw 'Installer compile failed.' }

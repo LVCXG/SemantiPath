@@ -4,6 +4,7 @@ import { ALIAS_FILE, SKIP_DIRS } from "./util.js";
 import { loadConfig, listEntries, entryPathState } from "./store.js";
 import { logicalNames } from "./find.js";
 import { searchKey } from "./text.js";
+import { buildGapReport, scanCoverage } from "./gaps.js";
 
 /**
  * Read-only health check for signature manifests.
@@ -17,7 +18,7 @@ function finding(level, kind, entry, detail, fix) {
   return { level, kind, path: entry?.path ?? null, name: entry?.name ?? null, detail, fix: fix ?? null };
 }
 
-export function doctor(root) {
+export function doctor(root, options = {}) {
   const config = loadConfig();
   const roots = root ? [path.resolve(root)] : config.roots.map(item => path.resolve(item));
   const findings = [];
@@ -25,6 +26,8 @@ export function doctor(root) {
   const byName = new Map();
   const byId = new Map();
   const visited = new Set();
+  const allEntries = [];
+  const seenPaths = new Set();
 
   for (const base of roots) {
     if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
@@ -53,6 +56,8 @@ export function doctor(root) {
         }
         for (const entry of listed) {
           entriesSeen++;
+          const pathKey = entry.path.toLowerCase();
+          if (!seenPaths.has(pathKey)) { seenPaths.add(pathKey); allEntries.push(entry); }
           const state = entryPathState(entry.path, entry);
           if (state === "stale")
             findings.push(finding(LEVEL.error, "stale", entry, "身份已变化，签名不再指向原对象",
@@ -109,6 +114,8 @@ export function doctor(root) {
 
   const counts = { error: 0, warning: 0, info: 0 };
   for (const item of findings) counts[item.level]++;
+  const coverage = options.scan === true ? scanCoverage(roots) : undefined;
+  const gaps = buildGapReport(allEntries, { limit: options.limit, coverage });
   return { schemaVersion: "semantipath.doctor.v1", roots: roots.length, entries: entriesSeen,
-    counts, passed: counts.error === 0, findings };
+    counts, passed: counts.error === 0, findings, gaps };
 }

@@ -51,21 +51,50 @@ export function readAliasFile(dir) {
  * in between, refuse instead of silently dropping its entries. Rollback paths pass
  * force because they intentionally restore an older snapshot.
  */
+/**
+ * Turn raw filesystem permission failures into an actionable message. A manifest
+ * for a drive-root child lives at `<drive>\.alias.json`; if that root is not
+ * writable the error must name the real problem instead of a bare EPERM.
+ */
+export function manifestWriteError(dir, error) {
+  const abs = path.resolve(dir);
+  const root = path.parse(abs).root;
+  const atRoot = abs.toLowerCase() === root.toLowerCase();
+  const denied = error && (error.code === "EPERM" || error.code === "EACCES" || error.code === "EROFS");
+  if (!denied) return error;
+  if (atRoot)
+    return new Error(`无法在磁盘根目录 ${root} 写入签名清单（权限不足）。请把项目移到普通文件夹后重试，或给当前账户授予根目录写权限。`, { cause: error });
+  return new Error(`无法写入 ${abs} 的签名清单：当前账户没有该文件夹的写权限，请检查权限后重试。`, { cause: error });
+}
+
 export function writeAliasFile(dir, data, { force = false } = {}) {
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, ALIAS_FILE);
+  const abs = path.resolve(dir);
+  // Only create a missing directory: mkdir on a drive root that already exists
+  // can still raise EPERM for a standard user and hides the actual write error.
+  if (!fs.existsSync(abs)) {
+    try {
+      fs.mkdirSync(abs, { recursive: true });
+    } catch (error) {
+      throw manifestWriteError(abs, error);
+    }
+  }
+  const file = path.join(abs, ALIAS_FILE);
   if (!force && data && STAMP in data && data[STAMP] !== fileStamp(file))
     throw new Error("签名清单已被其他程序修改，请重新读取后再试: " + file);
   try {
-    writeJsonFile(file, data);
-  } catch (error) {
-    // Windows/libuv 拒绝覆写隐藏文件(EPERM):清隐藏 → 重写 → 由 hideOnWindows 恢复。
-    if (process.platform === "win32" && error && error.code === "EPERM" && fs.existsSync(file)) {
-      clearHiddenOnWindows(file);
+    try {
       writeJsonFile(file, data);
-    } else {
-      throw error;
+    } catch (error) {
+      // Windows/libuv 拒绝覆写隐藏文件(EPERM):清隐藏 → 重写 → 由 hideOnWindows 恢复。
+      if (process.platform === "win32" && error && error.code === "EPERM" && fs.existsSync(file)) {
+        clearHiddenOnWindows(file);
+        writeJsonFile(file, data);
+      } else {
+        throw error;
+      }
     }
+  } catch (error) {
+    throw manifestWriteError(abs, error);
   }
   hideOnWindows(file, { force: true });
 }

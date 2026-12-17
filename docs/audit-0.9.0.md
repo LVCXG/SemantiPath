@@ -156,7 +156,7 @@
 
 ## 七、确认做得好的部分
 
-- **MCP 零写面**：11 个工具全部 `readOnlyHint: true`，不暴露 `sign`/`sync`/`init`/`rebind`；`--lookup-root` 作用域连接器只公开 `resolve`/`route`/`verify`。
+- **MCP 写面受控**：14 个工具中 13 个 `readOnlyHint: true`；唯一写工具 `sp_pairApply` 必须携带本会话 `sp_pairPreview` 生成的 `planId`（10 分钟 TTL），只写宿主 MCP 配置，不暴露 `sign`/`sync`/`init`/`rebind` 等文件写操作。`--lookup-root` 作用域连接器公开 `resolve`/`route`/`verify`/`context`/`capabilities`/`probe`，六者都受 `lookupRoot` 范围约束；`find`（忽略 `dir`，搜全局快照）与 `adapt`（返回 AGENTS.md 全文）不暴露。
 - **宿主配置防覆盖**：`preview → planId → observedHash → backup → pending → installed` 全链路校验，任何一步不一致即拒绝；`external`/`conflict` 状态明确不动用户配置。
 - **清单写入原子**：tmp + `wx` + fsync + rename，异常路径清理临时文件。
 - **显示名恢复是预写日志**：`DisplayManager.Apply` 先 `Save()` 恢复日志再动 Shell 元数据；`Restore` 逐条比对 `Installed`/`Before`，被其他程序改过就保留现场。

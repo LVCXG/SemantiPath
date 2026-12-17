@@ -1,11 +1,191 @@
 [
-  { "id": "claude-code", "name": "Claude Code", "executables": ["claude"], "paths": [".claude/settings.json", ".claude/settings.local.json"] },
-  { "id": "cursor", "name": "Cursor", "executables": ["cursor"], "paths": [".cursor/rules", ".cursorrules"] },
-  { "id": "copilot", "name": "GitHub Copilot", "executables": ["copilot"], "paths": [".github/copilot-instructions.md"] },
-  { "id": "windsurf", "name": "Windsurf", "executables": ["windsurf"], "paths": [".windsurf/rules"] },
-  { "id": "aider", "name": "Aider", "executables": ["aider"], "paths": [".aider.conf.yml", ".aider.conf.yaml"] },
-  { "id": "gemini-cli", "name": "Gemini CLI", "executables": ["gemini"], "paths": [".gemini/settings.json"] },
-  { "id": "cline", "name": "Cline", "executables": [], "paths": [".cline", ".clinerules"] },
-  { "id": "roo-code", "name": "Roo Code", "executables": [], "paths": [".roo", ".roorules"] },
-  { "id": "continue", "name": "Continue", "executables": [], "paths": [".continue/config.yaml", ".continue/config.json", ".continue/config.yml"] }
+  {
+    "id": "vscode",
+    "name": "Visual Studio Code",
+    "executables": [],
+    "paths": [],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "%APPDATA%/Code/User/mcp.json",
+      "exists": "%APPDATA%/Code/User",
+      "key": "servers",
+      "format": "jsonc",
+      "label": "VS Code mcp.json",
+      "detect": { "startApp": "Microsoft.VisualStudioCode", "denyEnv": ["VSCODE_PORTABLE"] }
+    },
+    "instructions": { "path": "~/.copilot/copilot-instructions.md", "exists": "~/.copilot", "format": "markdown", "envHome": "COPILOT_HOME", "envHomeStrips": ".copilot" }
+  },
+  {
+    "id": "workbuddy-desktop",
+    "name": "WorkBuddy",
+    "executables": [],
+    "paths": [],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "~/.workbuddy/mcp.json",
+      "exists": "~/.workbuddy",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "WorkBuddy mcp.json",
+      "lookupRoot": true,
+      "detect": {
+        "startApp": "WorkBuddy.WorkBuddy",
+        "configDirVars": ["WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"],
+        "denyEnv": ["WORKBUDDY_INSTANCE_NUMBER"]
+      }
+    },
+    "instructions": { "path": "~/.workbuddy/app/app-config.json", "exists": "~/.workbuddy", "format": "customPrompt", "field": "personalization.customPrompt" }
+  },
+  {
+    "id": "codex-cli",
+    "name": "Codex CLI",
+    "executables": [],
+    "paths": [],
+    "pairing": {
+      "kind": "cli-mcp",
+      "executable": "codex",
+      "path": "~/.codex/config.toml",
+      "envHome": "CODEX_HOME",
+      "envHomeStrips": ".codex",
+      "detect": { "probe": ["mcp", "list", "--json"] }
+    },
+    "instructions": { "path": "~/.codex/AGENTS.md", "exists": "~/.codex", "format": "markdown", "envHome": "CODEX_HOME", "envHomeStrips": ".codex" }
+  },
+  {
+    "id": "codex-desktop",
+    "name": "Codex 桌面版",
+    "executables": [],
+    "paths": [],
+    "pairing": { "kind": "manual", "copy": "codex-cli" }
+  },
+  {
+    "id": "codebuddy-cli",
+    "name": "CodeBuddy Code CLI",
+    "executables": [],
+    "paths": [],
+    "pairing": {
+      "kind": "hook",
+      "executable": "codebuddy",
+      "path": "~/.codebuddy/settings.json",
+      "detect": { "requires": "bash" }
+    }
+  },
+  {
+    "id": "claude-code",
+    "name": "Claude Code",
+    "executables": ["claude"],
+    "paths": [".claude/settings.json", ".claude/settings.local.json"],
+    "pairing": {
+      "kind":       "manual",
+      "reason": "用户级 MCP 位于 ~/.claude.json，该文件同时保存所有项目历史；请用 claude mcp add --scope user 注册。"
+    },
+    "instructions": { "path": "~/.claude/CLAUDE.md", "exists": "~/.claude", "format": "markdown" }
+  },
+  {
+    "id": "cursor",
+    "name": "Cursor",
+    "executables": ["cursor"],
+    "paths": [".cursor/rules", ".cursorrules"],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "~/.cursor/mcp.json",
+      "exists": "~/.cursor",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "Cursor mcp.json"
+    },
+    "instructions": { "path": "~/.cursor/rules/semantipath.mdc", "exists": "~/.cursor", "format": "mdc" }
+  },
+  {
+    "id": "copilot",
+    "name": "GitHub Copilot CLI",
+    "executables": ["copilot"],
+    "paths": [".github/copilot-instructions.md"],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "~/.copilot/mcp-config.json",
+      "exists": "~/.copilot",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "Copilot CLI mcp-config.json",
+      "envHome": "COPILOT_HOME",
+      "extra": { "deferTools": "never" },
+      "detect": { "rejectDirOnly": "ide", "rejectExecutableDir": "copilot-shim" }
+    },
+    "instructions": { "path": "~/.copilot/copilot-instructions.md", "exists": "~/.copilot", "format": "markdown", "envHome": "COPILOT_HOME", "envHomeStrips": ".copilot" }
+  },
+  {
+    "id": "windsurf",
+    "name": "Windsurf",
+    "executables": ["windsurf"],
+    "paths": [".windsurf/rules"],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "~/.codeium/windsurf/mcp_config.json",
+      "exists": "~/.codeium/windsurf",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "Windsurf mcp_config.json"
+    },
+    "instructions": { "path": "~/.codeium/windsurf/memories/global_rules.md", "exists": "~/.codeium/windsurf", "format": "markdown" }
+  },
+  {
+    "id": "aider",
+    "name": "Aider",
+    "executables": ["aider"],
+    "paths": [".aider.conf.yml", ".aider.conf.yaml"],
+    "pairing": { "kind": "manual", "reason": "Aider 不支持 MCP 客户端。" }
+  },
+  {
+    "id": "gemini-cli",
+    "name": "Gemini CLI",
+    "executables": ["gemini"],
+    "paths": [".gemini/settings.json"],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "~/.gemini/settings.json",
+      "exists": "~/.gemini",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "Gemini CLI settings.json"
+    },
+    "instructions": { "path": "~/.gemini/GEMINI.md", "exists": "~/.gemini", "format": "markdown" }
+  },
+  {
+    "id": "cline",
+    "name": "Cline",
+    "executables": [],
+    "paths": [".cline", ".clinerules"],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
+      "exists": "%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "Cline MCP settings"
+    },
+    "instructions": { "path": "~/.cline/rules/semantipath.md", "exists": "%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev", "format": "markdown" }
+  },
+  {
+    "id": "roo-code",
+    "name": "Roo Code",
+    "executables": [],
+    "paths": [".roo", ".roorules"],
+    "pairing": {
+      "kind": "json-mcp",
+      "path": "%APPDATA%/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json",
+      "exists": "%APPDATA%/Code/User/globalStorage/rooveterinaryinc.roo-cline",
+      "key": "mcpServers",
+      "format": "json",
+      "label": "Roo Code MCP settings"
+    },
+    "instructions": { "path": "~/.roo/rules/semantipath.md", "exists": "%APPDATA%/Code/User/globalStorage/rooveterinaryinc.roo-cline", "format": "markdown" }
+  },
+  {
+    "id": "continue",
+    "name": "Continue",
+    "executables": [],
+    "paths": [".continue/config.yaml", ".continue/config.json", ".continue/config.yml"],
+    "pairing": { "kind": "manual", "reason": "Continue 的 MCP 服务器位于 ~/.continue/config.yaml；SemantiPath 不改写 YAML。" }
+  }
 ]

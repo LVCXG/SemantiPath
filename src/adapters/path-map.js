@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { listEntries } from "../core/store.js";
+import { resolveQuery } from "../core/find.js";
 import { searchKey } from "../core/text.js";
 
 const normalize = searchKey;
@@ -147,6 +148,27 @@ export function resolveWorkspacePath(cwd, requestedPath, requireIdentity = false
 const pathFields = ["file_path", "path", "target_file"];
 const supportedTools = /^(?:Read|Write|Edit|NotebookEdit|read_file|write_file|edit_file|readFile|writeFile|editFile|mcp__[^ ]+__(?:read_file|write_file|edit_file))$/i;
 
+// A mapped path must stay physically inside the hook's workspace, and an
+// existing target must still be uniquely signed. resolveQuery is the same
+// exact-name resolver used by MCP; it prevents a stale or ambiguous alias from
+// being silently turned into a real path by a command hook.
+function verifyMapping(cwd, result) {
+  if (result.status !== "mapped") return result;
+  let root;
+  try { root = fs.realpathSync(path.resolve(cwd)); }
+  catch { return { status: "error", path: result.path, message: "Workspace root is not accessible." }; }
+  const target = path.resolve(result.path);
+  if (!inside(root, physicalPath(target))) return { status: "outside_workspace", path: result.path };
+  if (!fs.existsSync(target)) return result;
+  let check;
+  try { check = resolveQuery(listEntries(path.dirname(physicalPath(target))), path.basename(physicalPath(target))); }
+  catch (error) { return { status: "error", path: result.path, message: error.message }; }
+  if (check.status === "ambiguous") return { status: "ambiguous", path: result.path, candidates: check.matches };
+  if (check.status === "stale") return { status: "stale", path: result.path, id: check.matches[0]?.id };
+  if (check.status === "not_found") return { status: "not_found", path: result.path };
+  return result;
+}
+
 export function rewriteFileToolInput({ cwd, toolName, toolInput, toolPatterns = [supportedTools], pathFields: fields = pathFields }) {
   if (!toolPatterns.some(pattern => pattern.test(String(toolName || ""))) ||
       !toolInput || typeof toolInput !== "object" || Array.isArray(toolInput))
@@ -157,12 +179,12 @@ export function rewriteFileToolInput({ cwd, toolName, toolInput, toolPatterns = 
   const issues = [];
   for (const field of fields) {
     if (typeof input[field] !== "string") continue;
-    const result = resolveWorkspacePath(cwd, input[field]);
-    if (result.status === "mapped") {
-      input[field] = result.path;
-      mappings.push({ field, from: toolInput[field], to: result.path, ids: result.ids });
-    } else if (["ambiguous", "stale", "outside_workspace", "error", "not_directory"].includes(result.status)) {
-      issues.push({ field, ...result });
+    const resolved = verifyMapping(cwd, resolveWorkspacePath(cwd, input[field]));
+    if (resolved.status === "mapped") {
+      input[field] = resolved.path;
+      mappings.push({ field, from: toolInput[field], to: resolved.path, ids: resolved.ids });
+    } else if (["ambiguous", "stale", "not_found", "outside_workspace", "error", "not_directory"].includes(resolved.status)) {
+      issues.push({ field, ...resolved });
     }
   }
   return { status: issues.length ? "issue" : mappings.length ? "mapped" : "unchanged", input, mappings, issues };

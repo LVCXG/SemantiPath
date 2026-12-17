@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setEntry, listEntries, readAliasFile, writeAliasFile, entryPathState } from "../src/core/store.js";
+import { setEntry, listEntries, readAliasFile, writeAliasFile, entryPathState, manifestWriteError } from "../src/core/store.js";
 import { resolveQuery } from "../src/core/find.js";
 import { syncRoots } from "../src/core/sync.js";
 import { execute } from "../src/core/operations.js";
@@ -350,6 +350,13 @@ try {
   assert.equal(readAliasFile(racing).entries["first.txt"].signature, "先写者");
   writeAliasFile(racing, { ...staleRead, entries: { "first.txt": { signature: "回滚" } } }, { force: true });
   assert.equal(readAliasFile(racing).entries["first.txt"].signature, "回滚", "rollback must be able to force a restore");
+
+  // Drive-root manifests must explain the permission problem instead of exposing raw EPERM.
+  assert.match(manifestWriteError("D:\\", Object.assign(new Error("EPERM: mkdir 'D:\\'"), { code: "EPERM" })).message,
+    /磁盘根目录 D:\\/);
+  assert.match(manifestWriteError("D:\\", { code: "EPERM" }).message, /根目录写权限/);
+  assert.match(manifestWriteError(path.join(root, "locked"), { code: "EACCES" }).message, /没有该文件夹的写权限/);
+  assert.equal(manifestWriteError(root, { code: "ENOSPC" }).code, "ENOSPC");
 
   console.log("[contract] PASS: Unicode, ID/title resolution, ambiguity, moves, stale identity, migration backup, corruption protection, find ranking, bulk sign, scope and doctor coverage");
 } finally {

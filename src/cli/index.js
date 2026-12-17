@@ -14,10 +14,15 @@ const HELP = [
   "sp find <关键词> [--json] [--limit N]   搜索签名",
   "sp resolve <名称或 ID> [--dir 目录] [--json]  只解析唯一有效对象",
   "sp route <对话描述> [--dir 目录] [--json]     从自然语言中严格定位唯一虚拟签名",
+  "sp plan <引用>... [--dir 目录] [--json]   一次编译多个虚拟名/描述为已验证路径",
+  "sp describe <真实路径> [--json]           真实路径反查虚拟名、用途和状态",
   "sp verify <proof-json|-> [--json]        核验 route/proof 是否仍指向有效对象",
   "sp list [目录] [--json] / sp roots      查看签名与目录",
   "sp activity [--tail N] / sp activity-clear  查看或清空定位留痕",
-  "sp doctor [--dir 目录]                  只读检查签名健康度（不自动修）",
+  "sp doctor [--dir 目录] [--scan] [--limit N] [--json]",
+  "                                        只读健康检查 + 失败查询建议；--scan 统计覆盖率",
+  "sp preflight <read|write|delete|rename> <目标> [--intent 说明] [--dir 目录] [--json]",
+  "                                        只读目标核对（不是安全沙箱，不拦截执行层错误）",
   "sp scan [目录] [--write]                生成本地签名建议",
   "sp propose <文件或目录>                      收集元数据签名建议素材",
   "sp hosts / sp host-preview <ID>         检测 AI 宿主并预览配对配置",
@@ -34,14 +39,14 @@ const HELP = [
   "sp exit / sp quit                      先还原显示，再退出",
   "sp mount [目录] [--format agents|claude|cursor|copilot] [--check]",
   "                                        写入所选 Agent 指令文件",
-  "sp context [目录] [--json|--markdown]  导出 Agent 可读签名上下文",
+  "sp context [目录] [--depth 0|1|2] [--json|--markdown]  导出签名上下文或项目地图",
   "sp install / sp uninstall              查看安装、卸载方式",
 ].join("\n");
 
 function parse(argv) {
   const flags = { aliases: [], titles: [] }, args = [];
-  const booleans = new Set(["write", "json", "markdown", "check", "prune", "refresh"]);
-  const values = new Set(["alias", "title", "limit", "source", "format", "plan-id", "dir", "tail", "purpose"]);
+  const booleans = new Set(["write", "json", "markdown", "check", "prune", "refresh", "scan"]);
+  const values = new Set(["alias", "title", "limit", "source", "format", "plan-id", "dir", "tail", "purpose", "depth", "intent"]);
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index];
     if (!token.startsWith("--")) { args.push(token); continue; }
@@ -58,6 +63,8 @@ function parse(argv) {
     throw new Error("--limit 须为 1–50 的整数");
   if (flags.tail && (!Number.isInteger(Number(flags.tail)) || Number(flags.tail) < 1 || Number(flags.tail) > 1000))
     throw new Error("--tail 须为 1–1000 的整数");
+  if (flags.depth !== undefined && (!Number.isInteger(Number(flags.depth)) || Number(flags.depth) < 0 || Number(flags.depth) > 2))
+    throw new Error("--depth 须为 0–2 的整数");
   return { flags, args };
 }
 
@@ -91,6 +98,12 @@ async function main() {
     case "route":
       if (!args.length) throw new Error("对话描述不能为空");
       params = { text: args.join(" "), limit: Number(flags.limit || 10), dir: flags.dir }; break;
+    case "plan":
+      if (!args.length) throw new Error("用法: sp plan <引用> [<引用>...] [--dir 目录]");
+      params = { refs: args.map(text => ({ text })), dir: flags.dir }; break;
+    case "describe":
+      if (!args.length) throw new Error("用法: sp describe <真实路径>");
+      params = { path: path.resolve(args[0]) }; break;
     case "verify": {
       if (!args.length) throw new Error("用法: sp verify <proof-json|->");
       const raw = args.join(" ") === "-" ? fs.readFileSync(0, "utf8") : args.join(" ");
@@ -102,7 +115,13 @@ async function main() {
     case "roots": method = "list"; break;
     case "activity": method = "activity"; params = { tail: Number(flags.tail || 20) }; break;
     case "activity-clear": method = "activityClear"; break;
-    case "doctor": method = "doctor"; params = { dir: flags.dir }; break;
+    case "doctor": method = "doctor"; params = { dir: flags.dir, scan: Boolean(flags.scan),
+      limit: flags.limit === undefined ? undefined : Number(flags.limit) }; break;
+    case "preflight":
+      if (args.length < 2) throw new Error("用法: sp preflight <read|write|delete|rename> <目标> [--intent 说明] [--dir 目录]");
+      method = "preflight";
+      params = { action: args[0], target: args.slice(1).join(" "), intent: flags.intent, dir: flags.dir };
+      break;
     case "propose": params = { path: dir }; break;
     case "hosts": method = "hosts"; break;
     case "probe": params = { dir: args[0], refresh: Boolean(flags.refresh) }; break;
@@ -123,7 +142,9 @@ async function main() {
       return;
     }
     case "context": {
-      const value = context(dir);
+      const depth = flags.depth === undefined ? 0 : Number(flags.depth);
+      if (flags.markdown && depth > 0) throw new Error("--markdown 仅支持 --depth 0");
+      const value = context(dir, { depth });
       if (flags.markdown) console.log(renderBlock(dir));
       else console.log(JSON.stringify(value, null, flags.json ? 2 : 0));
       return;
@@ -210,16 +231,52 @@ async function main() {
   } else if (command === "verify") {
     if (result.verified) console.log(result.path);
     else { console.log(JSON.stringify(result, null, 2)); process.exitCode = 1; }
+  } else if (command === "plan") {
+    for (const item of result.items)
+      console.log(`${item.status}\t${item.text}\t${item.proof?.path ?? ""}`);
+    if (result.items.some(item => item.status !== "resolved")) process.exitCode = 1;
+  } else if (command === "describe") {
+    console.log((result.signed ? result.signature : "未签名") + "\t" + result.path);
   } else if (command === "adapt") {
     const files = [{ format: result.format, file: result.file, current: result.current }, ...(result.shims || [])];
     for (const item of files) console.log((item.current ? "已同步" : "待写入") + "  " + item.format + "  " + item.file);
   } else if (command === "sync") {
     console.log("检查 " + result.total + " 条签名" + (flags.write ? "（允许写入）" : "（只读）"));
     for (const action of result.actions) console.log(({ renamed: "重命名", moved: "移动", missing: "丢失", stale: "待确认" }[action.kind] || action.kind) + " " + action.entry.name + (action.applied ? " ✔ 已修复" : ""));
+  } else if (command === "preflight") {
+    if (result.verdict === "allow") console.log("allow\t" + (result.resolved?.path || ""));
+    else {
+      console.log("block\t" + result.reasons.join("；"));
+      for (const candidate of result.candidates || [])
+        console.log(`  候选\t${candidate.path}\t${candidate.signature || ""}\t[${candidate.pathState}]`);
+      process.exitCode = 1;
+    }
+    console.log(result.boundary);
   } else if (command === "doctor") {
     const label = { error: "✗", warning: "⚠", info: "·" };
     for (const item of result.findings)
       console.log(`${label[item.level]} ${item.kind}  ${item.path || ""}  ${item.detail}${item.fix ? "  → " + item.fix : ""}`);
+    const gaps = result.gaps;
+    if (gaps?.failures?.length) {
+      console.log(`失败查询（共 ${gaps.totalFailures} 次，${gaps.distinctFailures} 个不同查询，显示前 ${gaps.failures.length} 个）：`);
+      for (const item of gaps.failures) {
+        const statuses = Object.entries(item.statuses).filter(([, count]) => count > 0)
+          .map(([status, count]) => `${status}×${count}`).join(" ");
+        console.log(`  ${item.count}×  ${item.text}  (${statuses}${item.lastAt ? " · " + item.lastAt : ""})`);
+        if (item.candidates?.length)
+          console.log("    候选：" + item.candidates.map(candidate =>
+            `${candidate.path}（${candidate.signature || "未命名"}，${candidate.reason}）`).join("；"));
+        console.log("    建议：" + item.suggestion.detail);
+      }
+    }
+    if (gaps?.coverage) {
+      const coverage = gaps.coverage;
+      console.log(`覆盖率：已签名 ${coverage.signed}/${coverage.scanned}（${coverage.coveragePercent}%），` +
+        `未签名 ${coverage.unsigned} 项（${coverage.unsignedPercent}%），失效 ${coverage.stale}，` +
+        `缺失 ${coverage.missing}，未核验 ${coverage.unverified}${coverage.truncated ? "（扫描已截断）" : ""}`);
+    }
+    if (gaps?.candidateDocument?.candidates?.length)
+      console.log(`候选草稿 ${gaps.candidateCount} 项：用 --json 取 gaps.candidateDocument 粘贴到「审核候选签名」核对；不会自动写入。`);
     console.log(`共扫描 ${result.roots} 个根目录、${result.entries} 个条目；错误 ${result.counts.error}，警告 ${result.counts.warning}。`);
     if (!result.passed) process.exitCode = 1;
   } else console.log(JSON.stringify(result, null, 2));

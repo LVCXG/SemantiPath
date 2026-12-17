@@ -39,7 +39,7 @@ function Assert-DisplayRestored {
 }
 $taskBefore=Read-ProductionRegistry
 $taskVersion=(Get-Content -LiteralPath (Join-Path $taskRoot 'package.json') -Raw | ConvertFrom-Json).version
-if (-not $ReportPath) { $ReportPath = Join-Path $taskRoot 'docs\installer-acceptance.json' }
+if (-not $ReportPath) { $ReportPath = Join-Path $taskRoot ('docs\installer-acceptance-' + $taskVersion + '.json') }
 $taskSetup=Join-Path $taskQa ('SemantiPath-' + $taskVersion + '-QA-setup.exe')
 $taskCompiler=Join-Path $taskRoot '.artifacts\tools\inno\ISCC.exe'
 & $taskCompiler /Q /DQaInstall ('/DAppSource='+ (Join-Path $taskRoot '.artifacts\app')) ('/DOutputDir='+$taskQa) (Join-Path $taskRoot 'installer\SemantiPath.iss')

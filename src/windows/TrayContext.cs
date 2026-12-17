@@ -1,4 +1,4 @@
-namespace SemantiPath;
+﻿namespace SemantiPath;
 
 // A background/MCP launch creates no Form and never shows an invisible window.
 internal sealed class TrayContext : ApplicationContext
@@ -13,6 +13,7 @@ internal sealed class TrayContext : ApplicationContext
     internal TrayContext(Controller controller, bool headless, bool background, string? target)
     {
         this.controller = controller;
+        UiThemes.Apply(controller.Settings.UiTheme, controller.Settings.ReduceMotion);
         _ = dispatch.Handle;
         controller.ShowRequested += ShowRequested;
         controller.ExitRequested += ExitRequested;
@@ -38,10 +39,13 @@ internal sealed class TrayContext : ApplicationContext
     private void CreateTray()
     {
         if (tray != null) return;
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("打开 SemantiPath", null, (_, _) => ShowRequested(null));
-        menu.Items.Add("恢复全部显示名", null, async (_, _) => await Operation("restore"));
-        menu.Items.Add("退出并恢复原显示", null, async (_, _) => await Operation("shutdown"));
+        var menu = WorkspaceTheme.WorkMenu();
+        var open = WorkspaceTheme.WorkMenuItem("打开 SemantiPath", (_, _) => ShowRequested(null));
+        var restore = WorkspaceTheme.WorkMenuItem("恢复全部显示名", async (_, _) => await Operation("restore"));
+        var exit = WorkspaceTheme.WorkMenuItem("退出并恢复原显示", async (_, _) => await Operation("shutdown"));
+        menu.Items.AddRange([open, restore, exit]);
+        menu.Opening += (_, _) => restore.Enabled = controller.Enabled ||
+            controller.Settings.ActiveDirectories.Count > 0 || controller.Settings.ResumeDisplay.Count > 0;
         tray = new NotifyIcon { Icon = WorkspaceTheme.LauncherIcon, Text = "SemantiPath", ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += (_, _) => ShowRequested(null);
     }
@@ -53,9 +57,42 @@ internal sealed class TrayContext : ApplicationContext
         {
             if (exiting) return;
             CreateTray();
-            if (window == null || window.IsDisposed) window = new MainWindow(controller, tray!);
+            if (window == null || window.IsDisposed)
+            {
+                UiThemes.Apply(controller.Settings.UiTheme, controller.Settings.ReduceMotion);
+                window = new MainWindow(controller, tray!);
+                window.UiPreferencesChanged += RebuildWindow;
+            }
             window.ShowFor(target);
         });
+    }
+
+    private void RebuildWindow()
+    {
+        dispatch.BeginInvoke(() =>
+        {
+            if (exiting) return;
+            UiThemes.Apply(controller.Settings.UiTheme, controller.Settings.ReduceMotion);
+            var previous = window;
+            window = null;
+            if (previous != null)
+            {
+                previous.UiPreferencesChanged -= RebuildWindow;
+                if (!previous.IsDisposed) previous.CloseForExit();
+                previous.Dispose();
+            }
+            RebuildTray();
+            ShowRequested(null);
+        });
+    }
+
+    private void RebuildTray()
+    {
+        if (tray == null) return;
+        tray.Visible = false;
+        tray.ContextMenuStrip?.Dispose();
+        tray.Dispose();
+        tray = null;
     }
     private void ExitRequested()
     {
